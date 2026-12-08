@@ -1,0 +1,5 @@
+# A PACKED PLUGIN IS ITS FILES BYTE FOR BYTE: handed back with CRLF, an
+# example packs on a Windows checkout to other bytes than on every other,
+# and anicel_fx's test refuses it. Moved here with the examples from the
+# app's repository (fx-plugin-sdk-publish, 2026-12-02).
+anicel_fx/examples/** text eol=lf

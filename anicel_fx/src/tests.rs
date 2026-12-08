@@ -25,11 +25,6 @@ fn example(name: &str) -> PathBuf {
     crate_dir().join("examples").join(name)
 }
 
-/// The packed Shadow the app's own test opens (test/services/fx_plugins/
-/// an_sdk_example_opens_as_the_app_reads_it_test.dart): what the command
-/// packs is what the app reads.
-const SHADOW_FILE: &str = "../../../../../test/fixtures/fx/shadow.anifx";
-
 #[test]
 fn every_example_is_checked_clean_and_says_what_it_is() {
     let names: Vec<_> = examples().iter().map(|e| e.file_name().unwrap().to_string_lossy().into_owned()).collect();
@@ -38,7 +33,8 @@ fn every_example_is_checked_clean_and_says_what_it_is() {
         check(&folder).unwrap_or_else(|why| panic!("{why}"));
         assert!(folder.join(DESCRIPTION).is_file(), "{}", folder.display());
         // As git hands it to every checkout (.gitattributes): packed with
-        // CRLF, an example parts from the file the app's test opens.
+        // CRLF, an example packs on a Windows checkout to other bytes than
+        // on every other.
         for file in [SOURCE, DESCRIPTION] {
             let path = folder.join(file);
             let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
@@ -75,16 +71,11 @@ fn a_folder_without_its_description_is_not_packed() {
     assert!(said.starts_with(&room.join(DESCRIPTION).display().to_string()), "{said}");
 }
 
-/// Packed, the SDK's Shadow is the file the app's test opens, byte for
-/// byte. When the example changes, pack it again:
-/// `cargo run -p anicel-fx -- pack native/anicel_fx/examples/shadow
-/// ../../../test/fixtures/fx/shadow.anifx`, in packages/gpu_engine/rust.
-#[test]
-fn the_packed_shadow_is_the_file_the_app_opens() {
-    let file = crate_dir().join(SHADOW_FILE);
-    let kept = std::fs::read(&file).unwrap_or_else(|error| panic!("{}: {error}", file.display()));
-    assert!(pack(&example("shadow")).unwrap() == kept, "pack the example again (this test says how)");
-}
+// ↩️The packed Shadow was held here to the file the app's test opens, by a
+// path out of this folder into the app's repository. Moved out of it, the
+// SDK holds no file of the app's: the app, which keeps that file, holds it
+// to this pack from the tag it takes (the-fx-sdk-zip-has-no-public-path,
+// 2026-12-09).
 
 #[test]
 fn a_zip_is_its_entries_stored_with_their_checksums() {
