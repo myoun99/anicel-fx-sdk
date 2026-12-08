@@ -1,16 +1,9 @@
+use crate::sources::{BESIDE, DISPLACE, ENDLESS, FLOAT, GROUP_SUM, HISTOGRAM, MIRROR, ROW_BLUR};
 use crate::{Cut, Frame, Kernel, PRELUDE, Refusal, open, open_uncut};
 
-const INVERT: &str = include_str!("../../anicel_fx/examples/invert/plugin.wgsl");
-const ENDLESS: &str = include_str!("../fixtures/endless.wgsl");
-const FLOAT: &str = include_str!("../fixtures/float.wgsl");
-const BLUR: &str = include_str!("../../anicel_fx/examples/blur/plugin.wgsl");
-const LAYER: &str = include_str!("../../anicel_fx/examples/layer/plugin.wgsl");
-const ROW_BLUR: &str = include_str!("../fixtures/row_blur.wgsl");
-const HISTOGRAM: &str = include_str!("../fixtures/histogram.wgsl");
-const GROUP_SUM: &str = include_str!("../fixtures/group_sum.wgsl");
-const MIRROR: &str = include_str!("../fixtures/mirror.wgsl");
-const DISPLACE: &str = include_str!("../fixtures/displace.wgsl");
-const BESIDE: &str = include_str!("../fixtures/beside.wgsl");
+const INVERT: &str = crate::sources::INVERT.wgsl;
+const BLUR: &str = crate::sources::BLUR.wgsl;
+const LAYER: &str = crate::sources::LAYER.wgsl;
 
 /// What a reach is asked: the values and the moment, no picture.
 fn ask(values: &[[i32; 4]], fuel: u32) -> Frame<'_> {
@@ -929,4 +922,36 @@ fn a_plugin_opened_uncut_gives_the_device_no_charge_and_the_cpu_its_count() {
     assert!(opened(ENDLESS).cut());
     assert_eq!(kernel.turns(), opened(ENDLESS).turns());
     assert_eq!(kernel.reach(&ask(&[], 1_000)), Err(Cut), "the CPU's module is counted");
+}
+
+/// The names in `folder` (under this crate's), each with `ending` cut off
+/// where it is given, sorted.
+fn names_in(folder: &str, ending: Option<&str>) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(folder);
+    let mut names: Vec<String> = std::fs::read_dir(&path)
+        .unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+        .map(|entry| entry.expect("an entry").file_name().to_string_lossy().into_owned())
+        .map(|name| match ending {
+            Some(ending) => name.strip_suffix(ending).unwrap_or(&name).to_owned(),
+            None => name,
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+// A host reads the SDK's plugins from `sources` alone: an example or a
+// fixture added to its folder and not to the list would be one no host's
+// tests open.
+#[test]
+fn the_sources_name_every_example_and_every_fixture() {
+    let examples: Vec<_> = crate::sources::EXAMPLES.iter().map(|example| example.name).collect();
+    assert_eq!(examples, names_in("../anicel_fx/examples", None));
+    let fixtures: Vec<_> = crate::sources::FIXTURES.iter().map(|(name, _)| *name).collect();
+    assert_eq!(fixtures, names_in("fixtures", Some(".wgsl")));
+    for example in crate::sources::EXAMPLES {
+        let path = format!("../anicel_fx/examples/{}/plugin.wgsl", example.name);
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(&path);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), example.wgsl, "{path}");
+    }
 }

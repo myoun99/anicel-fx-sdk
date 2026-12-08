@@ -47,6 +47,8 @@ mod scan;
 mod uniform;
 mod walk;
 
+#[cfg(any(test, feature = "test-sources"))]
+pub mod sources;
 #[cfg(test)]
 mod tests;
 
