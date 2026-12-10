@@ -1081,6 +1081,12 @@ fn iris_lays_the_outside_over_the_picture_its_checkbox_turning_the_sides() {
         pixel(127, 0, 0, 255),
         "half a black over red, straight: half the red"
     );
+    // Over a picture that shows through, what shows of each is weighed.
+    let faint = vec![pixel(255, 0, 0, 51); 81];
+    kernel
+        .render(&run_at([0, 0], [9, 9], 0, 1 << 16, &faint, &[], &iris_values([4, 4], 2, 0, 0, 0x8000_0000, -1, false)), &mut output)
+        .expect("not cut");
+    assert_eq!(output[0], pixel(42, 0, 0, 153), "half a black over a fifth of a red: a sixth of it red, 0.6 of it");
 }
 
 #[test]
