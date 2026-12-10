@@ -8,7 +8,7 @@ device draws the same picture.
 
 | Here | What it is |
 | --- | --- |
-| `anicel_fx/` | The `anicel-fx` command — `check` and `pack` — and `examples/`: Shadow, Invert, Box blur and Fill from a layer. Copy an example's folder to start your own. |
+| `anicel_fx/` | The `anicel-fx` command — `check` and `pack` — and `examples/`, seven plugins ([The examples](#the-examples)). Copy an example's folder to start your own. |
 | `fx_wgsl/` | What Anicel itself reads a plugin with: the check, the counting that stops a plugin that never ends, the CPU run, and `src/prelude.wgsl`, the functions a plugin calls. Its documentation (`cargo doc --open` in that folder) is the spec in full — this page only walks around it. |
 
 Both folders are MIT, each under its own `LICENSE`. Neither covers the
@@ -93,12 +93,14 @@ Things every plugin meets:
   ends cannot stall Anicel.
 - **A group may share.** `anicel_render` may use workgroup memory,
   `workgroupBarrier` and atomic add, min and max, in groups of 256
-  invocations at most.
+  invocations at most. Where the groups fall on the canvas is the host's
+  to choose, run by run: share to draw faster, never to draw otherwise —
+  Shared box blur draws what Box blur draws.
 - **The `anicel_` names are the host's**, but `anicel_render` and
   `anicel_reach`.
 - **Frames come in any order**, and there is no clock: a frame draws the
   same picture whenever it is asked for. Use `anicel_frame()` and
-  `anicel_time()`.
+  `anicel_time()`, as Blink does.
 
 `fx_wgsl/src/check.rs` says the rules in full.
 
@@ -139,6 +141,21 @@ The kinds are the app's own:
 A description Anicel cannot read whole is no plugin — the app makes nothing
 up for it. `anicel-fx` does not read the description: Anicel does, when you
 open the file.
+
+## The examples
+
+Each folder in `anicel_fx/examples` is a whole plugin; between them they
+call every host function and read every kind of value.
+
+| Example | What it shows |
+| --- | --- |
+| `invert` | The least a plugin is: a pixel in, a pixel out. |
+| `shadow` | Values of a few kinds, a reach, the canvas's scale, and mixing straight pixels. |
+| `blur` | Box blur: a counted loop, and a reach a value sets. |
+| `layer` | Fill from a layer: reading the layer a value names. |
+| `iris` | The other kinds — a point, a menu, an angle and a checkbox — and turning by an angle in integers alone. |
+| `blink` | The moment: the frame's number, its time and the frames a second. |
+| `shared_blur` | Shared box blur: a group's memory and its barrier. |
 
 ## Versions
 

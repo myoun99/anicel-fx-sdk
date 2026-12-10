@@ -955,3 +955,250 @@ fn the_sources_name_every_example_and_every_fixture() {
         assert_eq!(std::fs::read_to_string(&file).unwrap(), example.wgsl, "{path}");
     }
 }
+
+// ── The examples that show the kinds, the moment and a group's sharing ──
+// (fx-plugin-sdk-fixes-before-release ④, 2026-12-10: the promises no
+// example showed — a point, an angle, a checkbox and a menu; the frame's
+// number, time and rate; a group's memory and barrier.)
+
+const IRIS: &str = crate::sources::IRIS.wgsl;
+const BLINK: &str = crate::sources::BLINK.wgsl;
+const SHARED_BLUR: &str = crate::sources::SHARED_BLUR.wgsl;
+
+/// A run over `size` at canvas `origin`, its input `reach` wider, at
+/// `scale_q16`.
+fn run_at<'a>(
+    origin: [i32; 2],
+    size: [i32; 2],
+    reach: i32,
+    scale_q16: i32,
+    input: &'a [u32],
+    rows: &'a [u32],
+    values: &'a [[i32; 4]],
+) -> Frame<'a> {
+    Frame {
+        out_origin: origin,
+        out_size: size,
+        in_origin: [origin[0] - reach, origin[1] - reach],
+        in_size: [size[0] + 2 * reach, size[1] + 2 * reach],
+        scale_q16,
+        input,
+        rows,
+        ..ask(values, 1_000_000)
+    }
+}
+
+const RED: u32 = 0xff00_00ff;
+const BLUE: u32 = 0xffff_0000;
+const BLACK: u32 = 0xff00_0000;
+
+/// Iris's values: a center, a radius, a shape, a rotation, the color
+/// outside, the layer outside and whether it is inverted — canvas pixels
+/// and degrees whole.
+fn iris_values(center: [i32; 2], radius: i32, shape: i32, degrees: i32, outside: u32, layer: i32, inverted: bool) -> [[i32; 4]; 7] {
+    let channel = |k: u32| (((outside >> (8 * k)) & 0xff) * 65535 / 255) as i32;
+    [
+        [center[0] << 16, center[1] << 16, 0, 0],
+        [radius << 16, 0, 0, 0],
+        [shape, 0, 0, 0],
+        [degrees << 16, 0, 0, 0],
+        [channel(0), channel(1), channel(2), channel(3)],
+        [layer, 0, 0, 0],
+        [i32::from(inverted), 0, 0, 0],
+    ]
+}
+
+/// What Iris draws over a 9 × 9 red picture at scale 1, row by row: `I`
+/// where the picture shows, `.` where the outside does.
+fn iris_drawn(values: &[[i32; 4]], rows: &[u32]) -> Vec<String> {
+    let kernel = opened(IRIS);
+    let input = vec![RED; 81];
+    let mut output = vec![0u32; 81];
+    kernel.render(&run_at([0, 0], [9, 9], 0, 1 << 16, &input, rows, values), &mut output).expect("not cut");
+    output.chunks(9).map(|row| row.iter().map(|&word| if word == RED { 'I' } else { '.' }).collect()).collect()
+}
+
+#[test]
+fn iris_shows_the_picture_inside_the_shape_its_menu_picks() {
+    let shape = |shape: i32| iris_drawn(&iris_values([4, 4], 2, shape, 0, BLACK, -1, false), &[]);
+    assert_eq!(
+        shape(0),
+        [".........", ".........", "....I....", "...III...", "..IIIII..", "...III...", "....I....", ".........", "........."],
+        "a circle of radius 2 about (4, 4)"
+    );
+    assert_eq!(
+        shape(1),
+        [".........", ".........", "..IIIII..", "..IIIII..", "..IIIII..", "..IIIII..", "..IIIII..", ".........", "........."],
+        "a square"
+    );
+    assert_eq!(
+        shape(2),
+        [".........", ".........", "....I....", "...III...", "..IIIII..", "...III...", "....I....", ".........", "........."],
+        "a diamond — at radius 2, the circle's pixels"
+    );
+    assert_ne!(
+        iris_drawn(&iris_values([4, 4], 3, 0, 0, BLACK, -1, false), &[]),
+        iris_drawn(&iris_values([4, 4], 3, 2, 0, BLACK, -1, false), &[]),
+        "at radius 3 the circle takes in what the diamond does not"
+    );
+}
+
+#[test]
+fn iris_turns_its_shape_by_the_angle() {
+    let square = |degrees: i32| iris_drawn(&iris_values([4, 4], 2, 1, degrees, BLACK, -1, false), &[]);
+    assert_eq!(
+        square(45),
+        [".........", "....I....", "...III...", "..IIIII..", ".IIIIIII.", "..IIIII..", "...III...", "....I....", "........."],
+        "the square turned an eighth: its corners up, down and to the sides"
+    );
+    assert_eq!(square(90), square(0), "a quarter turn is the square again");
+    assert_eq!(square(-45), square(45));
+    assert_eq!(square(405), square(45), "past a whole turn");
+}
+
+#[test]
+fn iris_lays_the_outside_over_the_picture_its_checkbox_turning_the_sides() {
+    let inverted = iris_drawn(&iris_values([4, 4], 2, 1, 0, BLACK, -1, true), &[]);
+    let plain = iris_drawn(&iris_values([4, 4], 2, 1, 0, BLACK, -1, false), &[]);
+    for (inverted, plain) in inverted.iter().zip(&plain) {
+        let turned: String = plain.chars().map(|c| if c == 'I' { '.' } else { 'I' }).collect();
+        assert_eq!(*inverted, turned);
+    }
+
+    let kernel = opened(IRIS);
+    let input = vec![RED; 81];
+    let rows = vec![BLUE; 81];
+    let mut output = vec![0u32; 81];
+    let outside = |values: &[[i32; 4]], rows: &[u32], output: &mut [u32]| {
+        kernel.render(&run_at([0, 0], [9, 9], 0, 1 << 16, &input, rows, values), output).expect("not cut");
+        output[0]
+    };
+    assert_eq!(outside(&iris_values([4, 4], 2, 0, 0, BLACK, -1, false), &[], &mut output), BLACK, "the color, opaque");
+    assert_eq!(outside(&iris_values([4, 4], 2, 0, 0, BLACK, 0, false), &rows, &mut output), BLUE, "the layer slot 0 names, not the color");
+    assert_eq!(outside(&iris_values([4, 4], 2, 0, 0, 0, -1, false), &[], &mut output), RED, "a color none of shows lays nothing");
+    assert_eq!(
+        outside(&iris_values([4, 4], 2, 0, 0, 0x8000_0000, -1, false), &[], &mut output),
+        pixel(127, 0, 0, 255),
+        "half a black over red, straight: half the red"
+    );
+}
+
+#[test]
+fn iris_reads_its_center_and_radius_in_canvas_pixels() {
+    let kernel = opened(IRIS);
+    let input = vec![RED; 17 * 17];
+    let mut output = vec![0u32; 17 * 17];
+    let values = iris_values([4, 4], 2, 1, 0, BLACK, -1, false);
+    kernel.render(&run_at([0, 0], [17, 17], 0, 2 << 16, &input, &[], &values), &mut output).expect("not cut");
+    let at = |x: usize, y: usize| output[y * 17 + x] == RED;
+    assert!(at(8, 8) && at(4, 4) && at(12, 12), "twice the canvas's at twice its scale: (8, 8), 4 each way");
+    assert!(!at(3, 8) && !at(13, 8) && !at(8, 13));
+    assert_eq!(kernel.reach(&run_at([0, 0], [17, 17], 0, 2 << 16, &input, &[], &values)), Ok(0));
+}
+
+/// Iris's own sine — its `sine` and `cosine`, cut from the example — each
+/// pixel writing it, as Q.14 moved up by one, at value 0's angle and value
+/// 1's for each pixel across.
+fn iris_sine(cosine: bool) -> Kernel {
+    let from = IRIS.find("fn sine").expect("Iris turns by its sine");
+    let to = IRIS.find("// Whether `d`").expect("then its shape");
+    let call = if cosine { "cosine" } else { "sine" };
+    opened(&plugin(
+        &IRIS[from..to],
+        &format!(
+            "let angle = anicel_value(0, 0) + anicel_here().x * anicel_value(1, 0);\n\
+             anicel_out(u32({call}(angle) + 16384));"
+        ),
+        "return 0u;",
+    ))
+}
+
+#[test]
+fn iris_turns_by_a_sine_within_two_thousandths() {
+    // From -360° to 360°, a quarter of a degree a pixel.
+    let values = [[-360 << 16, 0, 0, 0], [1 << 14, 0, 0, 0]];
+    for (kernel, of) in [(iris_sine(false), f64::sin as fn(f64) -> f64), (iris_sine(true), f64::cos)] {
+        let mut output = vec![0u32; 2881];
+        kernel.render(&run_at([0, 0], [2881, 1], 0, 1 << 16, &output.clone(), &[], &values), &mut output).expect("not cut");
+        for (quarter, word) in output.iter().enumerate() {
+            let degrees = quarter as f64 / 4.0 - 360.0;
+            let said = f64::from(*word as i32 - 16384) / 16384.0;
+            let sine = of(degrees.to_radians());
+            assert!((said - sine).abs() <= 0.002, "{degrees}°: {said} against {sine}");
+        }
+    }
+}
+
+/// Whether Blink hides the picture at `frame`, at `rate` frames a second,
+/// blinking from `from` seconds every `every` seconds for `off` frames.
+fn blink_hides(frame: i32, rate: f64, from: f64, every: f64, off: f64) -> bool {
+    let kernel = opened(BLINK);
+    let q16 = |x: f64| (x * 65536.0).round() as i32;
+    let values = [[q16(from), 0, 0, 0], [q16(every), 0, 0, 0], [q16(off), 0, 0, 0]];
+    let input = [RED];
+    let mut output = [0u32; 1];
+    let moment = Frame {
+        frame,
+        time_q16: q16(f64::from(frame) / rate),
+        rate_q16: q16(rate),
+        ..run_at([0, 0], [1, 1], 0, 1 << 16, &input, &[], &values)
+    };
+    kernel.render(&moment, &mut output).expect("not cut");
+    match output[0] {
+        0 => true,
+        RED => false,
+        other => panic!("frame {frame}: {other:#x}"),
+    }
+}
+
+#[test]
+fn blink_hides_the_first_frames_of_every_beat_from_its_moment_alone() {
+    let hidden = |rate: f64, from: f64, every: f64, off: f64| -> Vec<i32> {
+        (0..80).filter(|&frame| blink_hides(frame, rate, from, every, off)).collect()
+    };
+    assert_eq!(hidden(24.0, 0.0, 1.0, 3.0), [0, 1, 2, 24, 25, 26, 48, 49, 50, 72, 73, 74]);
+    assert_eq!(hidden(24.0, 2.0, 1.0, 3.0), [48, 49, 50, 72, 73, 74], "from 2 seconds on: its time");
+    assert_eq!(hidden(12.0, 0.0, 1.0, 1.0), [0, 12, 24, 36, 48, 60, 72], "a beat at 12 frames a second: its rate");
+    assert_eq!(
+        hidden(25.0, 0.0, 0.5, 2.0),
+        [0, 1, 13, 14, 26, 27, 39, 40, 52, 53, 65, 66, 78, 79],
+        "12.5 frames a beat, rounded half up to 13"
+    );
+    assert_eq!(hidden(24000.0 / 1001.0, 0.0, 1.0, 1.0), [0, 24, 48, 72], "23.976 frames a second: 24 a beat");
+    assert_eq!(hidden(24.0, 0.0, 1.0, 0.0), Vec::<i32>::new(), "none off");
+    // No frame hangs on one drawn before it: asked out of order, again and
+    // again, each says what it said.
+    for frame in [50, 1, 26, 1, 0, 50] {
+        assert_eq!(blink_hides(frame, 24.0, 0.0, 1.0, 3.0), frame % 24 < 3, "frame {frame}");
+    }
+}
+
+#[test]
+fn the_shared_blur_draws_what_the_box_blur_draws_wherever_its_groups_fall() {
+    let (shared, blur) = (opened(SHARED_BLUR), opened(BLUR));
+    let runs = [
+        // (origin, size, radius in canvas pixels, scale)
+        ([0, 0], [5, 3], 1, 1 << 16),
+        ([10, 20], [17, 18], 4, 1 << 16),
+        ([3, 7], [33, 20], 1, 1 << 16),
+        ([3, 7], [33, 20], 0, 1 << 16),
+        ([-5, 9], [20, 17], 3, 1 << 15),
+        ([8, 8], [18, 16], 2, 3 << 15),
+        ([1, 2], [20, 4], 17, 1 << 16),
+    ];
+    for (origin, size, radius, scale) in runs {
+        let values = [[radius << 16, 0, 0, 0]];
+        let reach = blur.reach(&run_at(origin, size, 0, scale, &[], &[], &values)).expect("not cut") as i32;
+        assert_eq!(shared.reach(&run_at(origin, size, 0, scale, &[], &[], &values)), Ok(reach as u32));
+        let (width, height) = (size[0] + 2 * reach, size[1] + 2 * reach);
+        let input: Vec<u32> = (0..width * height)
+            .map(|i| pixel((i * 37 % 256) as u32, (i * 11 % 256) as u32, (i * 5 % 256) as u32, (i * 23 % 256) as u32))
+            .collect();
+        let frame = run_at(origin, size, reach, scale, &input, &[], &values);
+        let mut drawn = vec![0u32; (size[0] * size[1]) as usize];
+        let mut shared_drawn = drawn.clone();
+        blur.render(&frame, &mut drawn).expect("not cut");
+        shared.render(&frame, &mut shared_drawn).expect("not cut");
+        assert_eq!(shared_drawn, drawn, "{size:?} at {origin:?}, radius {radius} at scale {scale}");
+    }
+}

@@ -1,4 +1,4 @@
-//! The SDK's plugins as source — its four examples (`anicel_fx/examples`)
+//! The SDK's plugins as source — its examples (`anicel_fx/examples`)
 //! and the shaders the check and the run are held to (`fixtures/`) — for a
 //! host's tests that open what the SDK opens, read from the tag the host
 //! takes and never from a copy of its own (Anicel's engine, card
@@ -30,17 +30,23 @@ macro_rules! fixture {
     };
 }
 
+/// Blink.
+pub const BLINK: Example = example!("blink");
 /// Box blur.
 pub const BLUR: Example = example!("blur");
 /// Invert.
 pub const INVERT: Example = example!("invert");
+/// Iris.
+pub const IRIS: Example = example!("iris");
 /// Fill from a layer.
 pub const LAYER: Example = example!("layer");
 /// Shadow.
 pub const SHADOW: Example = example!("shadow");
+/// Shared box blur.
+pub const SHARED_BLUR: Example = example!("shared_blur");
 
 /// Every example, by its folder's name.
-pub const EXAMPLES: [Example; 4] = [BLUR, INVERT, LAYER, SHADOW];
+pub const EXAMPLES: [Example; 7] = [BLINK, BLUR, INVERT, IRIS, LAYER, SHADOW, SHARED_BLUR];
 
 /// Reads one of its layers far, on one side alone.
 pub const BESIDE: &str = fixture!("beside");

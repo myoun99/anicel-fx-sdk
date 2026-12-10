@@ -28,7 +28,7 @@ fn example(name: &str) -> PathBuf {
 #[test]
 fn every_example_is_checked_clean_and_says_what_it_is() {
     let names: Vec<_> = examples().iter().map(|e| e.file_name().unwrap().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, ["blur", "invert", "layer", "shadow"]);
+    assert_eq!(names, ["blink", "blur", "invert", "iris", "layer", "shadow", "shared_blur"]);
     for folder in examples() {
         check(&folder).unwrap_or_else(|why| panic!("{why}"));
         assert!(folder.join(DESCRIPTION).is_file(), "{}", folder.display());
