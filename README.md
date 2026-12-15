@@ -11,8 +11,8 @@ device draws the same picture.
 | `anicel_fx/` | The `anicel-fx` command — `check` and `pack` — and `examples/`, seven plugins ([The examples](#the-examples)). Copy an example's folder to start your own. |
 | `fx_wgsl/` | What Anicel itself reads a plugin with: the check, the counting that stops a plugin that never ends, the CPU run, and `src/prelude.wgsl`, the functions a plugin calls. Its documentation (`cargo doc --open` in that folder) is the spec in full — this page only walks around it. |
 
-Both folders are MIT, each under its own `LICENSE`. Neither covers the
-Anicel app.
+The SDK is MIT ([LICENSE](LICENSE)); each folder carries the same text in
+its own `LICENSE`, for its crate. Neither covers the Anicel app.
 
 ## Install the command
 
