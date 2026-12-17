@@ -18,15 +18,23 @@
 //! text is read again (lib.rs `open`): what the device compiles is WGSL the
 //! parser and validator saw, not IR this crate assembled.
 //!
-//! 🔧Each `pack4xU8` and `pack4xU8Clamp` of the plugin's is called through
-//! the prelude's `anicel_host_` function of that name: naga 30.0.1's HLSL
-//! writer (back/hlsl/writer.rs, `Function::Pack4xU8`) writes an unsigned
-//! pack as `(v[0] & 0xFF) | ((v[1] & 0xFF) << 8) | …` with no parentheses
-//! around it — only the signed packs are wrapped, in `uint(…)` — so on D3D12
-//! `x ^ pack4xU8Clamp(v)` came out `(x ^ v[0]) | …` (kernels/plugin's
-//! parity test, 2026-11-08). A call's result is a value of its own in every
-//! backend. ⚠️AT EVERY NAGA UPGRADE: when its HLSL writer parenthesizes the
-//! unsigned packs, delete this and the prelude's two functions.
+//! 🔧Each of the plugin's builtins over four bytes in a word — the packs,
+//! the unpacks and the packed dots — is called through the prelude's
+//! `anicel_host_` function of that name, which writes it out in 32-bit
+//! shifts, so every device compiles the same 32-bit code for it:
+//! * naga 30.0.1's SPIR-V writer makes the packs and unpacks 8-bit vectors
+//!   (back/spv/block.rs, `write_pack4x8_optimized` · `write_unpack4x8_
+//!   optimized`) on a device that takes 8-bit integers (Vulkan's
+//!   shaderInt8), and the packed dots the device's own dot instruction
+//!   where it has one — code no kernel of the app's asks, which a device
+//!   need not compile as it compiles the rest: a Galaxy Tab S9's Adreno
+//!   did not compile the Shadow example (board fx-plugin-sdk-publish,
+//!   2026-12-17);
+//! * and its HLSL writer (back/hlsl/writer.rs, `Function::Pack4xU8`) wrote
+//!   an unsigned pack as `(v[0] & 0xFF) | ((v[1] & 0xFF) << 8) | …` with no
+//!   parentheses around it, so on D3D12 `x ^ pack4xU8Clamp(v)` came out
+//!   `(x ^ v[0]) | …` (kernels/plugin's parity test, 2026-11-08).
+//! The CPU's run reads the prelude's as it reads the plugin's own code.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -38,8 +46,8 @@ use naga::{
 use crate::{RENDER, scan};
 
 /// The plugin's source with its charges — where `charged`; none in a
-/// plugin opened not to be cut (🗣️-Q18) —, its unsigned packs called
-/// through the prelude, its shifts' amounts held under 32, and
+/// plugin opened not to be cut (🗣️-Q18) —, its builtins over four bytes
+/// in a word called through the prelude, its shifts' amounts held under 32, and
 /// `anicel_host_enter` first in its render; and what a turn of each of its
 /// loops costs, in the order they are written.
 pub(crate) fn count(module: &Module, plugin: &str, charged: bool) -> (String, Vec<u64>) {
@@ -51,13 +59,13 @@ pub(crate) fn count(module: &Module, plugin: &str, charged: bool) -> (String, Ve
     for (handle, function) in module.functions.iter() {
         if crate::check::is_plugins(module.functions.get_span(handle), plugin) {
             sizes.charge(&function.body, plugin, false, &mut spends);
-            unsigned_packs(function, &mut inserts);
+            byte_words(function, &mut inserts);
             masked_shifts(function, &words, &mut edits);
         }
     }
     let render = module.entry_points.iter().find(|entry| entry.name == RENDER).expect("the check found it");
     sizes.charge(&render.function.body, plugin, true, &mut spends);
-    unsigned_packs(&render.function, &mut inserts);
+    byte_words(&render.function, &mut inserts);
     masked_shifts(&render.function, &words, &mut edits);
     let (renamed, taken) = chunked_ids(render, plugin);
     edits.extend(renamed);
@@ -172,11 +180,23 @@ fn amount_written(own: Option<Range<usize>>, shift: &Range<usize>, words: &[(usi
     }
 }
 
-/// The prelude's name before each unsigned pack `function` calls — where
-/// its call starts, the builtin's name.
-fn unsigned_packs(function: &Function, edits: &mut Vec<(usize, String)>) {
+/// The prelude's name before each builtin over four bytes in a word that
+/// `function` calls — where its call starts, the builtin's name.
+fn byte_words(function: &Function, edits: &mut Vec<(usize, String)>) {
     for (handle, expression) in function.expressions.iter() {
-        if let Expression::Math { fun: MathFunction::Pack4xU8 | MathFunction::Pack4xU8Clamp, .. } = expression {
+        if let Expression::Math {
+            fun:
+                MathFunction::Pack4xI8
+                | MathFunction::Pack4xU8
+                | MathFunction::Pack4xI8Clamp
+                | MathFunction::Pack4xU8Clamp
+                | MathFunction::Unpack4xI8
+                | MathFunction::Unpack4xU8
+                | MathFunction::Dot4I8Packed
+                | MathFunction::Dot4U8Packed,
+            ..
+        } = expression
+        {
             let call = function.expressions.get_span(handle).to_range().expect("a call the parser read has a place");
             edits.push((call.start, "anicel_host_".to_string()));
         }

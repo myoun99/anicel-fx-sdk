@@ -307,19 +307,69 @@ fn braces_in_comments_do_not_move_a_charge() {
 }
 
 #[test]
-fn an_unsigned_pack_is_called_through_the_prelude() {
-    // count.rs's 🔧: naga's HLSL leaves the unsigned packs unparenthesized.
+fn a_builtin_over_four_bytes_is_called_through_the_prelude() {
+    // count.rs's 🔧: every device compiles the same 32-bit shifts for them.
     let kernel = opened(&plugin(
         "fn mine(v: vec4<u32>) -> u32 { return 1u ^ pack4xU8(v); }",
-        "let v = vec4<u32>(at.xy, 300u, 4u);\nanicel_out(mine(v) ^ pack4xU8Clamp(v) ^ pack4xI8(vec4<i32>(v)));",
+        "let v = vec4<u32>(at.xy, 300u, 4u);\n\
+         let w = mine(v) ^ pack4xU8Clamp(v) ^ pack4xI8(vec4<i32>(v)) ^ pack4xI8Clamp(vec4<i32>(v));\n\
+         anicel_out(w ^ unpack4xU8(w).x ^ u32(unpack4xI8(w).y) ^ dot4U8Packed(w, w) ^ u32(dot4I8Packed(w, w)));",
         "return 7u ^ pack4xU8(vec4<u32>(u32(anicel_value(0, 0))) >> vec4<u32>(0u, 8u, 16u, 24u));",
     ));
     let plugin_part = kernel.source().split(PRELUDE).next().expect("the plugin comes first");
-    assert_eq!(plugin_part.matches("anicel_host_pack4xU8(v)").count(), 1, "{plugin_part}");
-    assert_eq!(plugin_part.matches("anicel_host_pack4xU8Clamp(v)").count(), 1, "{plugin_part}");
-    assert_eq!(plugin_part.matches("anicel_host_pack4xU8(vec4").count(), 1, "{plugin_part}");
-    assert!(plugin_part.contains(" pack4xI8("), "a signed pack is left as written:\n{plugin_part}");
+    for called in [
+        "anicel_host_pack4xU8(v)",
+        "anicel_host_pack4xU8Clamp(v)",
+        "anicel_host_pack4xU8(vec4",
+        "anicel_host_pack4xI8(vec4",
+        "anicel_host_pack4xI8Clamp(vec4",
+        "anicel_host_unpack4xU8(w)",
+        "anicel_host_unpack4xI8(w)",
+        "anicel_host_dot4U8Packed(w, w)",
+        "anicel_host_dot4I8Packed(w, w)",
+    ] {
+        assert_eq!(plugin_part.matches(called).count(), 1, "{called}:\n{plugin_part}");
+    }
     assert_eq!(kernel.reach(&ask(&[[0x0403_0201, 0, 0, 0]], 1_000)), Ok(7 ^ 0x0403_0201));
+}
+
+#[test]
+fn a_builtin_over_four_bytes_gives_what_wgsl_says() {
+    // The prelude's shifts (count.rs's 🔧), held to WGSL's own definition
+    // of each — the words known only as it runs, so nothing is folded.
+    let word = |k: u32| format!("u32(anicel_value(0, {k}))");
+    let ints = "vec4<i32>(anicel_value(0, 0), anicel_value(0, 1), anicel_value(0, 2), anicel_value(0, 3))";
+    let bytes = 0x80FF_7F01_u32 as i32; // 0x01, 0x7F, 0xFF, 0x80, lowest first
+    let cases: [(String, [i32; 4], u32); 8] = [
+        (
+            format!("let u = unpack4xU8({});\nreturn u.x + u.y * 3u + u.z * 7u + u.w * 11u;", word(0)),
+            [bytes, 0, 0, 0],
+            1 + 127 * 3 + 255 * 7 + 128 * 11,
+        ),
+        (
+            format!("let i = unpack4xI8({});\nreturn u32(i.x + i.y * 3 + i.z * 7 + i.w * 11 + 10000);", word(0)),
+            [bytes, 0, 0, 0],
+            (1 + 127 * 3 - 7 - 128 * 11 + 10000) as u32,
+        ),
+        (format!("return pack4xU8(vec4<u32>({ints}));"), [0x101, 2, 0x3FF, 4], 0x04FF_0201),
+        (format!("return pack4xU8Clamp(vec4<u32>({ints}));"), [0x101, 2, 0x3FF, 4], 0x04FF_02FF),
+        (format!("return pack4xI8({ints});"), [-1, 127, -300, 5], 0x05D4_7FFF),
+        (format!("return pack4xI8Clamp({ints});"), [-1, 127, -300, 300], 0x7F80_7FFF),
+        (
+            format!("return dot4U8Packed({}, {});", word(0), word(1)),
+            [bytes, 0x0102_0304, 0, 0],
+            4 + 127 * 3 + 255 * 2 + 128,
+        ),
+        (
+            format!("return u32(dot4I8Packed({}, {}));", word(0), word(1)),
+            [bytes, 0xFF02_0304_u32 as i32, 0, 0],
+            4 + 127 * 3 - 2 + 128,
+        ),
+    ];
+    for (reach, words, wgsl) in cases {
+        let kernel = opened(&plugin("", "anicel_out(0u);", &reach));
+        assert_eq!(kernel.reach(&ask(&[words], 1_000)), Ok(wgsl), "{reach}");
+    }
 }
 
 #[test]

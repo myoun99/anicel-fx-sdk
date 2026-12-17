@@ -98,15 +98,43 @@ fn anicel_host_spend_together(cost: u32) -> bool {
   return workgroupUniformLoad(&anicel_host_group_cut) != 0u;
 }
 
-// A plugin's unsigned packs, which count.rs calls through these: naga's
-// HLSL writer leaves `pack4xU8` unparenthesized inside a wider expression
-// (count.rs says how, and when these go).
+// A plugin's builtins over four bytes in a word, which count.rs calls
+// through these: each written out in 32-bit shifts, as WGSL defines it,
+// so that every device compiles the same 32-bit code for it (count.rs
+// says why). The lowest byte is the first component.
 fn anicel_host_pack4xU8(v: vec4<u32>) -> u32 {
-  return pack4xU8(v);
+  return (v.x & 255u) | ((v.y & 255u) << 8u) | ((v.z & 255u) << 16u) | (v.w << 24u);
 }
 
 fn anicel_host_pack4xU8Clamp(v: vec4<u32>) -> u32 {
-  return pack4xU8Clamp(v);
+  return anicel_host_pack4xU8(min(v, vec4<u32>(255u)));
+}
+
+// A signed component's lowest 8 bits, as two's complement keeps them.
+fn anicel_host_pack4xI8(v: vec4<i32>) -> u32 {
+  return anicel_host_pack4xU8(bitcast<vec4<u32>>(v));
+}
+
+fn anicel_host_pack4xI8Clamp(v: vec4<i32>) -> u32 {
+  return anicel_host_pack4xI8(clamp(v, vec4<i32>(-128), vec4<i32>(127)));
+}
+
+fn anicel_host_unpack4xU8(e: u32) -> vec4<u32> {
+  return vec4<u32>(e & 255u, (e >> 8u) & 255u, (e >> 16u) & 255u, e >> 24u);
+}
+
+// Each byte moved to the top, then shifted down with its sign.
+fn anicel_host_unpack4xI8(e: u32) -> vec4<i32> {
+  let top = vec4<u32>(e << 24u, e << 16u, e << 8u, e);
+  return bitcast<vec4<i32>>(top) >> vec4<u32>(24u);
+}
+
+fn anicel_host_dot4U8Packed(e1: u32, e2: u32) -> u32 {
+  return dot(anicel_host_unpack4xU8(e1), anicel_host_unpack4xU8(e2));
+}
+
+fn anicel_host_dot4I8Packed(e1: u32, e2: u32) -> i32 {
+  return dot(anicel_host_unpack4xI8(e1), anicel_host_unpack4xI8(e2));
 }
 
 // The canvas place of the pixel this invocation writes.
