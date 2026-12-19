@@ -32,7 +32,9 @@ anicel-fx check anicel_fx/examples/shadow
 anicel-fx pack anicel_fx/examples/shadow
 ```
 
-`check` says `ok`, or where Anicel would refuse the shader and why —
+`check` says `ok`, and under it what a turn of each loop spends — what
+[`anicel_spends`](#pluginwgsl) adds up —, or where Anicel would refuse the
+shader and why —
 ``plugin.wgsl:26:7: name `cast` is a reserved keyword``. `pack` checks it,
 then writes `shadow.anifx` here — named for the folder, or the file you
 name after it: a zip of the folder's `plugin.wgsl` and `plugin.json`.
@@ -55,6 +57,8 @@ graphed and linked as the app's own effects are.
 fn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) { … }
 
 fn anicel_reach() -> u32 { … }
+
+fn anicel_spends() -> u32 { … }  // if a pixel loops
 ```
 
 - `anicel_render` runs once for each pixel of the output, and writes that
@@ -62,6 +66,15 @@ fn anicel_reach() -> u32 { … }
 - `anicel_reach` says how many pixels past each edge the effect reads — a
   shadow, a glow, a blur. The input is that much wider each way, so the
   effect has room.
+- `anicel_spends`, which a plugin may leave out, says the most a pixel
+  spends in its loops for the values it is given. Anicel hands the GPU as
+  much of the picture at a time as it would finish soon were every pixel to
+  spend all it may, so an effect that says how little it spends is drawn in
+  fewer pieces, and faster. Add up what the turns of your loops come to, as
+  `anicel-fx check` gives them, and say about twice that: a pixel that
+  spends more than it says is cut. It is asked before the picture is there,
+  as `anicel_reach` is. A plugin with no loop spends nothing, and need not
+  say so.
 
 Everything else comes through the host's functions, which Anicel appends
 after your source (`fx_wgsl/src/prelude.wgsl`):
@@ -88,16 +101,17 @@ Things every plugin meets:
 - **Values are canvas pixels; pictures are output pixels.** A draft renders
   at a scale below 1 — multiply a distance by `anicel_scale()`, as Shadow
   and Box blur do.
-- **Loops are counted.** A pixel has a share to spend, and a loop that
-  spends it is cut, at the same turn on every device — a plugin that never
-  ends cannot stall Anicel.
+- **Loops are counted.** A pixel has a share to spend — the limit in
+  Anicel's preferences, or what `anicel_spends` says where that is less —,
+  and a loop that spends it is cut, at the same turn on every device: a
+  plugin that never ends cannot stall Anicel.
 - **A group may share.** `anicel_render` may use workgroup memory,
   `workgroupBarrier` and atomic add, min and max, in groups of 256
   invocations at most. Where the groups fall on the canvas is the host's
   to choose, run by run: share to draw faster, never to draw otherwise —
   Shared box blur draws what Box blur draws.
-- **The `anicel_` names are the host's**, but `anicel_render` and
-  `anicel_reach`.
+- **The `anicel_` names are the host's**, but `anicel_render`,
+  `anicel_reach` and `anicel_spends`.
 - **Frames come in any order**, and there is no clock: a frame draws the
   same picture whenever it is asked for. Use `anicel_frame()` and
   `anicel_time()`, as Blink does.
@@ -151,7 +165,7 @@ call every host function and read every kind of value.
 | --- | --- |
 | `invert` | The least a plugin is: a pixel in, a pixel out. |
 | `shadow` | Values of a few kinds, a reach, the canvas's scale, and mixing straight pixels. |
-| `blur` | Box blur: a counted loop, and a reach a value sets. |
+| `blur` | Box blur: a counted loop, and a reach and a spend a value sets. |
 | `layer` | Fill from a layer: reading the layer a value names. |
 | `iris` | The other kinds — a point, a menu, an angle and a checkbox — and turning by an angle in integers alone. |
 | `blink` | The moment: the frame's number, its time and the frames a second. |
@@ -161,3 +175,6 @@ call every host function and read every kind of value.
 
 This is spec 2: an Anicel that speaks spec 2 runs every spec-2 plugin.
 Spec 1's plugins — WebAssembly modules — are not read.
+
+`anicel_spends` came with this SDK's v2.3.0. An Anicel from before it
+refuses a plugin that has one, and reads the same plugin without it.

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use fx_wgsl::Frame;
 
-use crate::{DESCRIPTION, SOURCE, check, pack, zip};
+use crate::{DESCRIPTION, SOURCE, check, pack, said, zip};
 
 /// This crate's folder in the checkout the test runs in, read when it runs
 /// (gpu_engine's kernels/shared/one_checkout.rs).
@@ -44,14 +44,35 @@ fn every_example_is_checked_clean_and_says_what_it_is() {
 }
 
 #[test]
+fn the_command_says_what_a_turn_of_each_loop_spends() {
+    let (blur, invert) = (example("blur"), example("invert"));
+    let kernel = fx_wgsl::open(&check(&blur).unwrap()).unwrap();
+    let [outer, inner] = kernel.loops() else { panic!("Box blur's two loops: {:?}", kernel.loops()) };
+    let path = blur.join(SOURCE);
+    let expected = [
+        format!("{}: ok", blur.display()),
+        format!("{}:{}: a turn of this loop spends {}", path.display(), outer.line, outer.turn),
+        format!("{}:{}: a turn of this loop spends {}", path.display(), inner.line, inner.turn),
+    ];
+    assert_eq!(said(&blur).unwrap(), expected.join("\n"));
+    let source = std::fs::read_to_string(&path).unwrap();
+    for (l, var) in [(outer, "dy"), (inner, "dx")] {
+        let line = source.lines().nth(l.line as usize - 1).unwrap();
+        assert!(line.contains(&format!("for (var {var} =")), "line {}: {line}", l.line);
+    }
+    assert_eq!(said(&invert).unwrap(), format!("{}: ok", invert.display()), "it has no loop");
+}
+
+#[test]
 fn a_refusal_is_the_apps_own_at_its_place_in_the_file() {
     let room = room("refused");
     let source = "fn anicel_reach() -> u32 {\n  return 0u;\n}\n\n@compute @workgroup_size(8, 8)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) {\n  let half = 0.5;\n}\n";
     std::fs::write(room.join(SOURCE), source).unwrap();
     let refusal = fx_wgsl::open(source).err().expect("a float is refused");
     assert_ne!(refusal.line, 0, "the check names the place");
-    let said = check(&room).expect_err("refused");
-    assert_eq!(said, format!("{}:{}:{}: {}", room.join(SOURCE).display(), refusal.line, refusal.column, refusal.why));
+    let why = format!("{}:{}:{}: {}", room.join(SOURCE).display(), refusal.line, refusal.column, refusal.why);
+    assert_eq!(check(&room), Err(why.clone()));
+    assert_eq!(said(&room), Err(why), "what the command says of it");
 }
 
 #[test]

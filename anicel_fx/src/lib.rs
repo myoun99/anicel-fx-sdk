@@ -29,10 +29,26 @@ pub const DESCRIPTION: &str = "plugin.json";
 /// The plugin's WGSL in `folder`, checked: its text, or what the command
 /// says of it — the app's own refusal, at the line and column it names.
 pub fn check(folder: &Path) -> Result<String, String> {
+    opened(folder).map(|(source, _)| source)
+}
+
+/// What the command says of a plugin [`check`] passes: ok, and under it
+/// each of its loops with what a turn of it spends — what a maker adds up
+/// in `anicel_spends`.
+pub fn said(folder: &Path) -> Result<String, String> {
+    let (_, kernel) = opened(folder)?;
+    let path = folder.join(SOURCE);
+    let turns = kernel.loops().iter().map(|l| format!("\n{}:{}: a turn of this loop spends {}", path.display(), l.line, l.turn));
+    Ok(format!("{}: ok{}", folder.display(), turns.collect::<String>()))
+}
+
+/// The plugin's WGSL in `folder` and what it opens as, or what the command
+/// says of it.
+fn opened(folder: &Path) -> Result<(String, fx_wgsl::Kernel), String> {
     let path = folder.join(SOURCE);
     let source = text(&path)?;
     match fx_wgsl::open(&source) {
-        Ok(_) => Ok(source),
+        Ok(kernel) => Ok((source, kernel)),
         Err(refusal) if refusal.line == 0 => Err(format!("{}: {refusal}", path.display())),
         Err(refusal) => Err(format!("{}:{refusal}", path.display())),
     }

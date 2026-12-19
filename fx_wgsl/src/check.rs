@@ -12,9 +12,10 @@
 //!   not read (ⓑ); no `storageBarrier` or `textureBarrier`.
 //! - One entry point, `@compute fn anicel_render`, of at most
 //!   [`MOST_INVOCATIONS`] invocations a group and one deep, taking its
-//!   `global_invocation_id`; and `fn anicel_reach() -> u32`.
+//!   `global_invocation_id`; `fn anicel_reach() -> u32`; and, where the
+//!   plugin has one, `fn anicel_spends() -> u32`.
 //! - The `anicel_` names are the host's: a plugin declares none but those
-//!   two, and names no `anicel_host_` function and none of the prelude's
+//!   three, and names no `anicel_host_` function and none of the prelude's
 //!   bindings.
 //! - Only what the CPU's run (run.rs) runs: the integer builtins listed in
 //!   [`INTEGER_MATHS`], no subgroup operation, no override.
@@ -25,7 +26,7 @@ use naga::{
     ShaderStage, Span, Statement, TypeInner,
 };
 
-use crate::{MOST_INVOCATIONS, REACH, RENDER, Refusal};
+use crate::{MOST_INVOCATIONS, REACH, RENDER, Refusal, SPENDS};
 
 /// The builtins a plugin may call, every one on integers, and every one
 /// the CPU's run computes as WGSL defines it.
@@ -97,7 +98,12 @@ pub(crate) fn check(module: &Module, info: &ModuleInfo, plugin: &str) -> Result<
         return refuse(module.overrides.get_span(handle), "the host sets no override".into());
     }
     entry(module, plugin)?;
-    reach(module, plugin)?;
+    if answers(module, plugin, REACH) != Some(true) {
+        return Err(Refusal::nowhere("a plugin answers its reach: `fn anicel_reach() -> u32`"));
+    }
+    if answers(module, plugin, SPENDS) == Some(false) {
+        return Err(Refusal::nowhere("a plugin says what a pixel spends as `fn anicel_spends() -> u32`"));
+    }
     for (handle, function) in module.functions.iter() {
         if is_plugins(module.functions.get_span(handle), plugin) {
             body(&Code { module, info: &info[handle], plugin, render: false }, function)?;
@@ -117,7 +123,8 @@ fn names(module: &Module, plugin: &str) -> Result<(), Refusal> {
     };
     for (handle, function) in module.functions.iter() {
         let span = module.functions.get_span(handle);
-        if is_plugins(span, plugin) && reserved(&function.name) && function.name.as_deref() != Some(REACH) {
+        let its_own = matches!(function.name.as_deref(), Some(REACH | SPENDS));
+        if is_plugins(span, plugin) && reserved(&function.name) && !its_own {
             return refusal(span, &function.name);
         }
     }
@@ -255,19 +262,19 @@ fn entry(module: &Module, plugin: &str) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// `fn anicel_reach() -> u32`, the plugin's own.
-fn reach(module: &Module, plugin: &str) -> Result<(), Refusal> {
-    let found = module.functions.iter().find(|(handle, function)| {
-        function.name.as_deref() == Some(REACH) && is_plugins(module.functions.get_span(*handle), plugin)
-    });
-    let shaped = found.is_some_and(|(_, function)| {
+/// Whether the plugin's own function `name` is one the host can ask — `fn
+/// <name>() -> u32` —, or none where it has no such function.
+pub(crate) fn answers(module: &Module, plugin: &str, name: &str) -> Option<bool> {
+    let (_, function) = module.functions.iter().find(|(handle, function)| {
+        function.name.as_deref() == Some(name) && is_plugins(module.functions.get_span(*handle), plugin)
+    })?;
+    Some(
         function.arguments.is_empty()
             && function.result.as_ref().is_some_and(|result| {
                 result.binding.is_none()
                     && matches!(module.types[result.ty].inner, TypeInner::Scalar(scalar) if scalar.kind == ScalarKind::Uint && scalar.width == 4)
-            })
-    });
-    if shaped { Ok(()) } else { Err(Refusal::nowhere("a plugin answers its reach: `fn anicel_reach() -> u32`")) }
+            }),
+    )
 }
 
 /// Where a function's code is read: the module and the function's info,

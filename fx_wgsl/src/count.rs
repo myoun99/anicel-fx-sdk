@@ -43,15 +43,15 @@ use naga::{
     BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, Function, Handle, MathFunction, Module, Statement,
 };
 
-use crate::{RENDER, scan};
+use crate::{Loop, RENDER, scan};
 
 /// The plugin's source with its charges — where `charged`; none in a
 /// plugin opened not to be cut (🗣️-Q18) —, its builtins over four bytes
 /// in a word called through the prelude, its shifts' amounts held under 32, and
-/// `anicel_host_enter` first in its render; and what a turn of each of its
-/// loops costs, in the order they are written.
-pub(crate) fn count(module: &Module, plugin: &str, charged: bool) -> (String, Vec<u64>) {
-    let mut sizes = Sizes { module, straight: HashMap::new(), turns: Vec::new() };
+/// `anicel_host_enter` first in its render; and its loops, in the order
+/// they are written.
+pub(crate) fn count(module: &Module, plugin: &str, charged: bool) -> (String, Vec<Loop>) {
+    let mut sizes = Sizes::of(module);
     let words = scan::words(plugin);
     let mut spends = Vec::new();
     let mut inserts = Vec::new();
@@ -85,7 +85,33 @@ pub(crate) fn count(module: &Module, plugin: &str, charged: bool) -> (String, Ve
     }
     counted.push_str(&plugin[written..]);
     sizes.turns.sort_unstable();
-    (counted, sizes.turns.into_iter().map(|(_, turn)| turn).collect())
+    let line = |at: usize| 1 + plugin[..at].matches('\n').count() as u32;
+    (counted, sizes.turns.into_iter().map(|(at, turn)| Loop { line: line(at), turn }).collect())
+}
+
+/// What an invocation of `render` runs once, whatever its share: its
+/// straight size, a loop in it one — its turns pay for themselves.
+pub(crate) fn straight(module: &Module, render: &Function) -> u64 {
+    Sizes::of(module).size(&render.body)
+}
+
+/// Whether `render` comes to a loop, one of its own or of what it calls. A
+/// function stands after every one it calls (naga's validator refuses a
+/// call forward), so each is read once, however often it is called.
+pub(crate) fn loops(module: &Module, render: &Function) -> bool {
+    let mut looping: Vec<bool> = Vec::with_capacity(module.functions.len());
+    let comes_to_one = |block: &Block, looping: &[bool]| {
+        crate::walk::holds(block, &|statement| match statement {
+            Statement::Loop { .. } => true,
+            Statement::Call { function, .. } => looping[function.index()],
+            _ => false,
+        })
+    };
+    for (_, function) in module.functions.iter() {
+        let looped = comes_to_one(&function.body, &looping);
+        looping.push(looped);
+    }
+    comes_to_one(&render.body, &looping)
 }
 
 /// The render's ids as one dispatch of the whole run would hand them, in a
@@ -228,7 +254,11 @@ struct Sizes<'m> {
     turns: Vec<(usize, u64)>,
 }
 
-impl Sizes<'_> {
+impl<'m> Sizes<'m> {
+    fn of(module: &'m Module) -> Self {
+        Sizes { module, straight: HashMap::new(), turns: Vec::new() }
+    }
+
     /// Records a charge at the top of every loop in `block`, nested ones
     /// included.
     fn charge(&mut self, block: &Block, plugin: &str, render: bool, charges: &mut Vec<(usize, String)>) {
@@ -261,21 +291,21 @@ impl Sizes<'_> {
     }
 
     /// The straight size of `block`: its statements and emitted
-    /// expressions, what its calls call, and a nested loop as one.
+    /// expressions, what its calls call, and a nested loop as one — held
+    /// at the most a size can be, which helpers that each call the next
+    /// twice pass in sixty-four steps.
     fn size(&mut self, block: &Block) -> u64 {
-        block
-            .iter()
-            .map(|statement| {
-                1 + match statement {
-                    Statement::Emit(range) => range.clone().count() as u64,
-                    Statement::Block(inner) => self.size(inner),
-                    Statement::If { accept, reject, .. } => self.size(accept) + self.size(reject),
-                    Statement::Switch { cases, .. } => cases.iter().map(|case| self.size(&case.body)).sum(),
-                    Statement::Call { function, .. } => self.called(*function),
-                    _ => 0,
-                }
-            })
-            .sum()
+        summed(block.iter().map(|statement| {
+            let held = match statement {
+                Statement::Emit(range) => range.clone().count() as u64,
+                Statement::Block(inner) => self.size(inner),
+                Statement::If { accept, reject, .. } => self.size(accept).saturating_add(self.size(reject)),
+                Statement::Switch { cases, .. } => summed(cases.iter().map(|case| self.size(&case.body))),
+                Statement::Call { function, .. } => self.called(*function),
+                _ => 0,
+            };
+            held.saturating_add(1)
+        }))
     }
 
     fn called(&mut self, function: Handle<Function>) -> u64 {
@@ -287,4 +317,9 @@ impl Sizes<'_> {
         self.straight.insert(function, size);
         size
     }
+}
+
+/// `sizes` added up, the most a size may be where they come to more.
+fn summed(sizes: impl Iterator<Item = u64>) -> u64 {
+    sizes.fold(0, u64::saturating_add)
 }

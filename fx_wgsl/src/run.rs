@@ -26,23 +26,46 @@ use naga::{
     Literal, MathFunction, Module, RelationalFunction, ScalarKind, Statement, SwitchValue, TypeInner, UnaryOperator,
 };
 
-use crate::{Cut, Frame, Kernel, OUTPUT, REACH, TOLD};
+use crate::{Cut, Frame, Kernel, OUTPUT, REACH, SPENDS, TOLD};
 
 impl Kernel {
     /// The plugin's reach, as `anicel_reach` answers it with `frame`'s
     /// values and moment — every invocation's share to spend, as one
     /// invocation of the render has.
     pub fn reach(&self, frame: &Frame<'_>) -> Result<u32, Cut> {
+        self.answered(REACH, frame)
+    }
+
+    /// `frame` as a run of it is held to its share: that share, or what the
+    /// plugin says a pixel of it spends at the most for these values and
+    /// this moment ([`SPENDS`]), where that is less. It is asked as the
+    /// reach is, on the share it is handed, and reads no picture: every
+    /// pixel it asks for is clear.
+    ///
+    /// ⛔Not heard of a plugin opened uncut: nothing cuts a pixel of one that
+    /// spends past what it says, so what it says bounds nothing.
+    pub fn held<'a>(&self, frame: &Frame<'a>) -> Result<Frame<'a>, Cut> {
+        if !self.says || !self.cut {
+            return Ok(*frame);
+        }
+        let blind = Frame { in_size: [0, 0], input: &[], rows: &[], ..*frame };
+        let said = self.answered(SPENDS, &blind)?;
+        Ok(Frame { fuel: frame.fuel.min(said), ..*frame })
+    }
+
+    /// What the plugin's function `name` answers — [`REACH`] or
+    /// [`SPENDS`] — run as one invocation with `frame`'s share.
+    fn answered(&self, name: &str, frame: &Frame<'_>) -> Result<u32, Cut> {
         let world = World::new(&self.module, frame, &[], 1);
         let mut machine = Machine::new(&world);
-        let reach = machine.function_named(REACH);
+        let function = machine.function_named(name);
         machine.fresh_invocation();
         machine.set_private("anicel_host_fuel", Val::U32(frame.fuel));
-        let answer = machine.call(reach, Vec::new());
+        let answer = machine.call(function, Vec::new());
         world.told()?;
         match answer {
-            Some(Val::U32(reach)) => Ok(reach),
-            other => unreachable!("the check holds anicel_reach to a u32, and it answered {other:?}"),
+            Some(Val::U32(answer)) => Ok(answer),
+            other => unreachable!("the check holds {name} to a u32, and it answered {other:?}"),
         }
     }
 
@@ -56,6 +79,7 @@ impl Kernel {
     /// [`Self::render`], and the farthest any invocation asked a picture
     /// for from its own pixel, across or down ([`TOLD`]).
     pub fn render_far(&self, frame: &Frame<'_>, output: &mut [u32]) -> Result<u32, Cut> {
+        let frame = &self.held(frame)?;
         let size = self.workgroup_size();
         let groups = self.groups(frame);
         let render = self.render_entry();

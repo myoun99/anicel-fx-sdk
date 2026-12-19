@@ -1,6 +1,8 @@
 //! anicel-fx check <folder>
 //!   Checks <folder>/plugin.wgsl as Anicel does, and says why not where
-//!   it would refuse it: file:line:column: reason.
+//!   it would refuse it: file:line:column: reason. Where it would not, what
+//!   a turn of each loop in it spends: file:line: a turn of this loop
+//!   spends so much.
 //! anicel-fx pack <folder> [<file.anifx>]
 //!   Checks it, then packs plugin.wgsl and plugin.json into <file.anifx> —
 //!   by default <folder's name>.anifx here.
@@ -16,7 +18,7 @@ const USAGE: &str = "usage: anicel-fx check <folder>\n       anicel-fx pack <fol
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let said = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        ["check", folder] => anicel_fx::check(Path::new(folder)).map(|_| format!("{folder}: ok")),
+        ["check", folder] => anicel_fx::said(Path::new(folder)),
         ["pack", folder] => packed(Path::new(folder), &named_for(Path::new(folder))),
         ["pack", folder, file] => packed(Path::new(folder), Path::new(file)),
         _ => {

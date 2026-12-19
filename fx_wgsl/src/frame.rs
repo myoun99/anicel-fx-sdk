@@ -46,7 +46,8 @@ pub struct Frame<'a> {
     pub time_q16: i32,
     pub rate_q16: i32,
     pub scale_q16: i32,
-    /// What each invocation may spend (Q5).
+    /// What each invocation may spend (Q19) — at the most: a plugin that
+    /// says it spends less is held to that (`Kernel::held`).
     pub fuel: u32,
     pub input: &'a [u32],
     /// The layer planes, each `in_size`, one after another.

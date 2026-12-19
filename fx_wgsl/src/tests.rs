@@ -1,4 +1,4 @@
-use crate::sources::{BESIDE, DISPLACE, ENDLESS, FLOAT, GROUP_SUM, HISTOGRAM, MIRROR, ROW_BLUR};
+use crate::sources::{BESIDE, DISPLACE, ENDLESS, EXAMPLES, FLOAT, GROUP_SUM, HISTOGRAM, MIRROR, ROW_BLUR};
 use crate::{Cut, Frame, Kernel, PRELUDE, Refusal, open, open_uncut};
 
 const INVERT: &str = crate::sources::INVERT.wgsl;
@@ -169,7 +169,7 @@ fn the_endless_plugin_is_cut_in_its_reach_and_its_render() {
 
 /// The cost one turn of the counted text's first charge names.
 fn first_turn(kernel: &Kernel) -> u32 {
-    let turn = *kernel.turns().first().expect("a loop");
+    let turn = kernel.loops().first().expect("a loop").turn;
     let source = kernel.source();
     assert!(source.contains(&format!("anicel_host_spend({turn}u)")), "the charge it writes:\n{source}");
     turn as u32
@@ -196,15 +196,119 @@ fn a_kernel_says_each_loops_turn_in_the_order_they_are_written() {
         "var k = 0u;\nfor (var i = 0u; i < 3u; i++) { k += i * 3u + 1u; k ^= i; k = k * 5u + i; }\nanicel_out(k);",
         "var n = 0u;\nwhile n < 2u { n += 1u; }\nreturn helper(n);",
     ));
-    let turns = kernel.turns();
-    assert_eq!(turns.len(), 3, "{turns:?}");
+    let loops = kernel.loops();
+    let lines: Vec<_> = loops.iter().map(|l| l.line).collect();
+    assert_eq!(lines, [1, 5, 10], "the line each is written on: {loops:?}");
     let source = kernel.source();
     let mut after = 0;
-    for turn in turns {
+    for turn in loops.iter().map(|l| l.turn) {
         let at = source[after..].find(&format!("anicel_host_spend({turn}u)")).unwrap_or_else(|| {
             panic!("{turn} after byte {after}:\n{source}");
         });
         after += at + 1;
+    }
+}
+
+/// A render of ten turns that says its pixels spend what value 0 holds.
+fn ten_turns_saying(spends_body: &str) -> String {
+    let render = "var n = 0u;\nfor (var i = 0u; i < 10u; i++) { n += 1u; }\nanicel_out(n);";
+    format!("{}fn anicel_spends() -> u32 {{\n{spends_body}\n}}\n", plugin("", render, "return 0u;"))
+}
+
+#[test]
+fn a_pixel_is_held_to_what_its_plugin_says_it_spends() {
+    let kernel = opened(&ten_turns_saying("return u32(anicel_value(0, 0));"));
+    let ten = 10 * kernel.loops()[0].turn as u32;
+    let drawn = |kernel: &Kernel, says: u32, fuel: u32| {
+        let values = [[says as i32, 0, 0, 0]];
+        let mut output = [0u32; 1];
+        let frame = Frame { fuel, ..picture([1, 1], 0, &[0], &[], &values) };
+        let held = kernel.held(&frame).map(|held| held.fuel);
+        (held, kernel.render(&frame, &mut output).map(|()| output[0]))
+    };
+    assert_eq!(drawn(&kernel, ten, 1_000_000), (Ok(ten), Ok(10)), "what it says is enough");
+    assert_eq!(drawn(&kernel, ten - 1, 1_000_000), (Ok(ten - 1), Err(Cut)), "it spends one more than it says");
+    assert_eq!(drawn(&kernel, 1_000_000, ten - 1), (Ok(ten - 1), Err(Cut)), "the share holds where it is less");
+    assert_eq!(drawn(&kernel, 0, 1_000_000), (Ok(0), Err(Cut)), "nothing is a spend too");
+    let uncut = open_uncut(&ten_turns_saying("return u32(anicel_value(0, 0));")).expect("opened");
+    assert_eq!(drawn(&uncut, 1, ten), (Ok(ten), Ok(10)), "nothing cuts an uncut one at what it says");
+    let silent = opened(&plugin("", "anicel_out(1u);", "return 0u;"));
+    assert_eq!(drawn(&silent, 5, 77), (Ok(77), Ok(1)), "one that says nothing has the share");
+}
+
+#[test]
+fn a_spend_is_asked_before_any_picture_and_is_cut_as_a_reach_is() {
+    // It reads a pixel inside the input and one of a layer's: clear both,
+    // whatever the run's pictures hold — and wherever a device holds them.
+    let kernel = opened(&ten_turns_saying("return 500u + anicel_in(10, 20) + anicel_row(0, 10, 20);"));
+    let (input, rows) = ([7u32; 1], [9u32; 1]);
+    let frame = picture([1, 1], 0, &input, &rows, &[]);
+    assert_eq!(kernel.held(&frame).map(|held| held.fuel), Ok(500));
+    let on_the_device = Frame { input: &[], rows: &[], ..frame };
+    assert_eq!(kernel.held(&on_the_device).map(|held| held.fuel), Ok(500));
+    let held = kernel.held(&frame).expect("not cut");
+    assert_eq!((held.in_size, held.input, held.rows), (frame.in_size, frame.input, frame.rows), "the run's own go on");
+    let endless = opened(&ten_turns_saying("var n = 0u;\nloop { n += 1u; if n == 0u { break; } }\nreturn n;"));
+    assert_eq!(endless.held(&frame).map(|held| held.fuel), Err(Cut));
+    assert_eq!(endless.render(&frame, &mut [0]), Err(Cut), "a run of it is a run cut");
+}
+
+#[test]
+fn a_plugin_without_a_loop_runs_its_straight_code_whatever_its_share() {
+    let straight = opened(INVERT).most(0);
+    assert!((20..500).contains(&straight), "Invert's straight code: {straight}");
+    assert_eq!(opened(INVERT).most(u32::MAX), straight);
+    for example in EXAMPLES {
+        let kernel = opened(example.wgsl);
+        let loops = !kernel.loops().is_empty();
+        assert_eq!(kernel.most(1000) - kernel.most(0), if loops { 1000 } else { 0 }, "{}", example.name);
+    }
+    assert_eq!(opened(BLUR).most(u32::MAX), u32::MAX, "held at the most it can say");
+}
+
+#[test]
+fn only_a_loop_the_render_comes_to_spends_its_share() {
+    let looping = "fn looping(x: u32) -> u32 { var n = x; loop { n += 1u; if n > 9u { break; } } return n; }\n";
+    let between = format!("{looping}fn between(x: u32) -> u32 {{ return looping(x) + 1u; }}");
+    let spends = |source: &str| opened(source).most(1000) != opened(source).most(0);
+    assert!(spends(&plugin(&between, "anicel_out(between(at.x));", "return 0u;")), "through what it calls calls");
+    assert!(spends(&plugin(&between, "if at.x > 3u { anicel_out(looping(at.x)); }", "return 0u;")), "on one side of an if");
+    assert!(!spends(&plugin(&between, "anicel_out(at.x);", "return between(0u);")), "the reach's alone");
+}
+
+#[test]
+fn straight_code_is_every_helper_as_often_as_it_is_called() {
+    // Each helper calls the one before it twice: twice the code a step.
+    let doubling = |steps: usize| {
+        let mut helpers = "fn h0(x: u32) -> u32 { return x + 1u; }\n".to_string();
+        for step in 1..=steps {
+            let of = step - 1;
+            helpers.push_str(&format!("fn h{step}(x: u32) -> u32 {{ return h{of}(x) ^ h{of}(x + 1u); }}\n"));
+        }
+        opened(&plugin(&helpers, &format!("anicel_out(h{steps}(at.x));"), "return 0u;")).most(0)
+    };
+    let (ten, eleven) = (doubling(10), doubling(11));
+    assert!(ten > 1 << 10 && eleven > 2 * ten - 100, "{ten} then {eleven}");
+    assert_eq!(doubling(70), u32::MAX, "past what a size can hold");
+}
+
+#[test]
+fn the_examples_that_loop_say_about_twice_what_they_spend() {
+    for (name, source) in [("blur", BLUR), ("shared blur", SHARED_BLUR)] {
+        let kernel = opened(source);
+        let [outer, inner] = kernel.loops() else { panic!("{name}'s two loops") };
+        for radius in [0u64, 1, 4, 16, 64] {
+            let side = 2 * radius + 1;
+            let spent = (side * (outer.turn + side * inner.turn)) as u32;
+            let values = [[(radius as i32) << 16, 0, 0, 0]];
+            let says = kernel.held(&ask(&values, u32::MAX)).expect("not cut").fuel;
+            assert!(says >= spent / 2 * 3 && says <= spent * 3, "{name} at {radius}: says {says}, spends {spent}");
+            if radius > 4 {
+                continue;
+            }
+            let draws = |fuel: u32| kernel.render(&Frame { fuel, ..picture([1, 1], 0, &[0], &[], &values) }, &mut [0]);
+            assert_eq!((draws(spent), draws(spent - 1)), (Ok(()), Err(Cut)), "{name} at {radius} spends {spent}");
+        }
     }
 }
 
@@ -523,7 +627,11 @@ fn what_the_check_refuses_and_why() {
     let with_render_argument = |argument: &str| {
         plugin("", render, reach).replace("at: vec3<u32>) {", &format!("at: vec3<u32>, {argument}) {{"))
     };
-    let cases: [(&str, String, &str); 23] = [
+    let spends = |function: &str| format!("{}{function}", plugin("", render, reach));
+    let cases: [(&str, String, &str); 26] = [
+        ("a spend of i32", spends("fn anicel_spends() -> i32 { return 1; }"), "says what a pixel spends"),
+        ("a spend of something", spends("fn anicel_spends(x: u32) -> u32 { return x; }"), "says what a pixel spends"),
+        ("a spend that is no function", plugin("const anicel_spends = 5u;", render, reach), "names are the host's"),
         ("a float literal", plugin("", "let x = 1.5;", reach), "no float"),
         ("a float conversion", plugin("", "let x = u32(f32(at.x));", reach), "no float"),
         ("a texture", plugin("@group(1) @binding(0) var picture: texture_2d<u32>;", render, reach), "no texture"),
@@ -970,7 +1078,7 @@ fn a_plugin_opened_uncut_gives_the_device_no_charge_and_the_cpu_its_count() {
     assert!(plugin_part.contains("anicel_host_enter("), "it enters all the same:\n{plugin_part}");
     assert!(!kernel.cut());
     assert!(opened(ENDLESS).cut());
-    assert_eq!(kernel.turns(), opened(ENDLESS).turns());
+    assert_eq!(kernel.loops(), opened(ENDLESS).loops());
     assert_eq!(kernel.reach(&ask(&[], 1_000)), Err(Cut), "the CPU's module is counted");
 }
 

@@ -17,6 +17,16 @@
 //! ↩️the limit over the pixels till then, Q5). Straight code is bounded by
 //! the program's size and WGSL has no recursion, so every invocation ends.
 //!
+//! 🗣️a-plugin-render-makes-its-buffers-anew-each-time-Q1 (유저 2026-12-18:
+//! 「플러그인이 자기 몫을 적는다」, 「제일 근본적인 해결이면 문제없음」): a
+//! plugin may say what a pixel of it spends at the most for the values it
+//! is handed — `fn anicel_spends() -> u32` —, and is held to that where it
+//! is less than the share ([`Kernel::held`]), so a host sends the device as
+//! much of a picture at a time as such a pixel allows ([`Kernel::most`]).
+//! ⛔No number beside the description: what a pixel spends hangs on the
+//! values — a blur of radius 64 spends two hundred times what one of 4
+//! does — and one number for every value is the dearest's.
+//!
 //! The integer law (gpu-int-spec-canvas): no float anywhere — the values
 //! cross as integers once, on the CPU, and from there every device draws
 //! the same picture. The CPU runs the same counted module (run.rs) for the
@@ -65,6 +75,10 @@ pub const RENDER: &str = "anicel_render";
 /// The function a plugin answers its reach with.
 pub const REACH: &str = "anicel_reach";
 
+/// The function a plugin may say with what a pixel of it spends at the most
+/// ([`Kernel::held`]).
+pub const SPENDS: &str = "anicel_spends";
+
 /// The prelude's words for the moment a frame is at: its number and its
 /// time. The rate and the scale are the cut's and the canvas's, alike at
 /// every frame of it.
@@ -109,13 +123,27 @@ impl std::fmt::Display for Refusal {
     }
 }
 
+/// A loop of a plugin's: the line it is written on (1-based), and what one
+/// turn of it spends of an invocation's share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loop {
+    pub line: u32,
+    pub turn: u64,
+}
+
 /// An opened plugin: its source as the device compiles it, and the
 /// counted module the CPU runs.
 pub struct Kernel {
     source: String,
     module: naga::Module,
     info: ModuleInfo,
-    turns: Vec<u64>,
+    loops: Vec<Loop>,
+    /// What an invocation of the render runs once, and whether it comes to
+    /// a loop ([`Kernel::most`]).
+    straight: u64,
+    spends: bool,
+    /// Whether the plugin has an [`SPENDS`] ([`Kernel::held`]).
+    says: bool,
     cut: bool,
     moment: bool,
     shares: bool,
@@ -135,10 +163,19 @@ impl Kernel {
         self.cut
     }
 
-    /// What one turn of each of the plugin's loops spends of an
-    /// invocation's share, in the order the loops are written.
-    pub fn turns(&self) -> &[u64] {
-        &self.turns
+    /// The plugin's loops, in the order they are written.
+    pub fn loops(&self) -> &[Loop] {
+        &self.loops
+    }
+
+    /// The most an invocation of the render runs on `share`: its straight
+    /// code, which runs once and spends nothing, and the share where it
+    /// comes to a loop — loops alone spend one. What a host sizes a
+    /// dispatch by: a plugin without a loop is its straight code whatever
+    /// the share.
+    pub fn most(&self, share: u32) -> u32 {
+        let spent = if self.spends { share } else { 0 };
+        u32::try_from(self.straight).unwrap_or(u32::MAX).saturating_add(spent)
     }
 
     /// Whether the plugin reads the moment — the frame's number or its
@@ -209,12 +246,22 @@ fn opened(plugin: &str, cut: bool) -> Result<Kernel, Refusal> {
             .map_err(|refusal| Refusal::nowhere(format!("the host's counting broke the plugin: {refusal}")))?;
         Ok((text, module, info))
     };
-    let (counted, turns) = count::count(&module, plugin, true);
+    let (counted, loops) = count::count(&module, plugin, true);
     let (counted, counted_module, counted_info) = reread(counted)?;
     let source = if cut { counted } else { reread(count::count(&module, plugin, false).0)?.0 };
-    let moment = reads_the_moment(&module);
-    let shares = !group::shared_of(&module, plugin).is_empty();
-    Ok(Kernel { source, module: counted_module, info: counted_info, turns, cut, moment, shares })
+    let render = &counted_module.entry_points[0].function;
+    Ok(Kernel {
+        source,
+        straight: count::straight(&counted_module, render),
+        spends: count::loops(&counted_module, render),
+        module: counted_module,
+        info: counted_info,
+        loops,
+        says: check::answers(&module, plugin, SPENDS).is_some(),
+        cut,
+        moment: reads_the_moment(&module),
+        shares: !group::shared_of(&module, plugin).is_empty(),
+    })
 }
 
 /// Whether a function of `module` calls for the moment ([`MOMENT`]) — the
