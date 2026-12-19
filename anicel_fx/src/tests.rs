@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use fx_wgsl::Frame;
 
-use crate::{DESCRIPTION, SOURCE, check, pack, said, zip};
+use crate::{DESCRIPTION, SOURCE, check, needing, pack, said, zip};
 
 /// This crate's folder in the checkout the test runs in, read when it runs
 /// (gpu_engine's kernels/shared/one_checkout.rs).
@@ -50,7 +50,7 @@ fn the_command_says_what_a_turn_of_each_loop_spends() {
     let [outer, inner] = kernel.loops() else { panic!("Box blur's two loops: {:?}", kernel.loops()) };
     let path = blur.join(SOURCE);
     let expected = [
-        format!("{}: ok", blur.display()),
+        format!("{}: ok, for Anicel 1.0.1 and later", blur.display()),
         format!("{}:{}: a turn of this loop spends {}", path.display(), outer.line, outer.turn),
         format!("{}:{}: a turn of this loop spends {}", path.display(), inner.line, inner.turn),
     ];
@@ -60,7 +60,46 @@ fn the_command_says_what_a_turn_of_each_loop_spends() {
         let line = source.lines().nth(l.line as usize - 1).unwrap();
         assert!(line.contains(&format!("for (var {var} =")), "line {}: {line}", l.line);
     }
-    assert_eq!(said(&invert).unwrap(), format!("{}: ok", invert.display()), "it has no loop");
+    let ok = format!("{}: ok, for Anicel 1.0.0 and later", invert.display());
+    assert_eq!(said(&invert).unwrap(), ok, "it has no loop");
+}
+
+/// A packed file's description, as its entry holds it: the last entry's
+/// bytes, stored, up to the directory.
+fn described(packed: &[u8]) -> String {
+    let word = |at: usize| u32::from_le_bytes(packed[at..at + 4].try_into().unwrap()) as usize;
+    let first = 30 + SOURCE.len() + word(18);
+    let from = first + 30 + DESCRIPTION.len();
+    String::from_utf8(packed[from..from + word(first + 18)].to_vec()).unwrap()
+}
+
+#[test]
+fn a_packed_plugin_says_the_anicel_it_needs_last_in_its_description() {
+    for folder in examples() {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let needs = if ["blur", "shared_blur"].contains(&&*name) { "1.0.1" } else { "1.0.0" };
+        let own = std::fs::read_to_string(folder.join(DESCRIPTION)).unwrap();
+        let fields = own.trim_end().strip_suffix("\n}").expect("an example ends its object on a line");
+        assert_eq!(described(&pack(&folder).unwrap()), format!("{fields},\n  \"anicel\": \"{needs}\"\n}}\n"), "{name}");
+    }
+}
+
+#[test]
+fn what_a_maker_writes_is_followed_by_what_the_plugin_needs() {
+    let needs = fx_wgsl::Anicel(1, 0, 1);
+    let said = needing("{\"anicel\": \"0.1.0\", \"spec\": 2}\n\n", needs);
+    assert_eq!(said.as_deref(), Some("{\"anicel\": \"0.1.0\", \"spec\": 2,\n  \"anicel\": \"1.0.1\"\n}\n"));
+    for none in ["", "[1]", "{\"spec\": 2} no"] {
+        assert_eq!(needing(none, needs), None, "{none:?}");
+    }
+}
+
+#[test]
+fn a_description_that_is_no_object_is_not_packed() {
+    let room = room("no_object");
+    std::fs::copy(example("invert").join(SOURCE), room.join(SOURCE)).unwrap();
+    std::fs::write(room.join(DESCRIPTION), "[]\n").unwrap();
+    assert_eq!(pack(&room).err(), Some(format!("{}: not a JSON object", room.join(DESCRIPTION).display())));
 }
 
 #[test]

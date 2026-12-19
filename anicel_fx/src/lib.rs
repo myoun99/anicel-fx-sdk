@@ -10,7 +10,8 @@
 //! checks with. ⛔The description (plugin.json) is checked by the app
 //! alone, when the file is opened: its law is the app's
 //! (lib/src/models/fx_plugin_description.dart), and a second reading of it
-//! here would be a copy that parts from it.
+//! here would be a copy that parts from it. What [`pack`] adds to it — the
+//! Anicel the plugin needs — it adds at its end, reading none of it.
 
 // The checkout this crate is built from, different in each: a build that
 // another checkout left in the shared target folder is built again here,
@@ -32,14 +33,14 @@ pub fn check(folder: &Path) -> Result<String, String> {
     opened(folder).map(|(source, _)| source)
 }
 
-/// What the command says of a plugin [`check`] passes: ok, and under it
-/// each of its loops with what a turn of it spends — what a maker adds up
-/// in `anicel_spends`.
+/// What the command says of a plugin [`check`] passes: ok, the first Anicel
+/// that reads it, and under it each of its loops with what a turn of it
+/// spends — what a maker adds up in `anicel_spends`.
 pub fn said(folder: &Path) -> Result<String, String> {
     let (_, kernel) = opened(folder)?;
     let path = folder.join(SOURCE);
     let turns = kernel.loops().iter().map(|l| format!("\n{}:{}: a turn of this loop spends {}", path.display(), l.line, l.turn));
-    Ok(format!("{}: ok{}", folder.display(), turns.collect::<String>()))
+    Ok(format!("{}: ok, for Anicel {} and later{}", folder.display(), kernel.needs(), turns.collect::<String>()))
 }
 
 /// The plugin's WGSL in `folder` and what it opens as, or what the command
@@ -54,12 +55,27 @@ fn opened(folder: &Path) -> Result<(String, fx_wgsl::Kernel), String> {
     }
 }
 
+/// What a packed description says the Anicel the plugin needs under.
+pub const ANICEL: &str = "anicel";
+
 /// `folder` packed as an `.anifx`: its WGSL once [`check`] passes it, and
-/// its description as it is.
+/// its description with the Anicel the plugin needs said in it
+/// ([`fx_wgsl::Kernel::needs`]).
 pub fn pack(folder: &Path) -> Result<Vec<u8>, String> {
-    let source = check(folder)?;
-    let description = text(&folder.join(DESCRIPTION))?;
+    let (source, kernel) = opened(folder)?;
+    let path = folder.join(DESCRIPTION);
+    let description = needing(&text(&path)?, kernel.needs())
+        .ok_or_else(|| format!("{}: not a JSON object", path.display()))?;
     Ok(zip(&[(SOURCE, source.as_bytes()), (DESCRIPTION, description.as_bytes())]))
+}
+
+/// `description` with [`ANICEL`] said last in it — none where it ends no
+/// JSON object. Last, because a reader keeps the last of a name said twice
+/// (Dart's `jsonDecode`, as JavaScript's): the plugin needs what it uses,
+/// whatever its maker wrote there.
+fn needing(description: &str, anicel: fx_wgsl::Anicel) -> Option<String> {
+    let fields = description.trim_end().strip_suffix('}')?.trim_end();
+    Some(format!("{fields},\n  \"{ANICEL}\": \"{anicel}\"\n}}\n"))
 }
 
 /// A file's text — the app reads both files as UTF-8.

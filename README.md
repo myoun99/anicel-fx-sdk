@@ -32,12 +32,14 @@ anicel-fx check anicel_fx/examples/shadow
 anicel-fx pack anicel_fx/examples/shadow
 ```
 
-`check` says `ok`, and under it what a turn of each loop spends — what
-[`anicel_spends`](#pluginwgsl) adds up —, or where Anicel would refuse the
-shader and why —
+`check` says `ok`, the first Anicel that reads the plugin
+([Versions](#versions)), and under it what a turn of each loop spends —
+what [`anicel_spends`](#pluginwgsl) adds up —, or where Anicel would refuse
+the shader and why —
 ``plugin.wgsl:26:7: name `cast` is a reserved keyword``. `pack` checks it,
 then writes `shadow.anifx` here — named for the folder, or the file you
-name after it: a zip of the folder's `plugin.wgsl` and `plugin.json`.
+name after it: a zip of the folder's `plugin.wgsl` and `plugin.json`, the
+Anicel it needs written in the last.
 
 ## Install it in Anicel
 
@@ -154,7 +156,8 @@ The kinds are the app's own:
 
 A description Anicel cannot read whole is no plugin — the app makes nothing
 up for it. `anicel-fx` does not read the description: Anicel does, when you
-open the file.
+open the file. `pack` adds one line at its end, the Anicel the plugin needs
+(`"anicel": "1.0.1"`): you write none.
 
 ## The examples
 
@@ -173,8 +176,18 @@ call every host function and read every kind of value.
 
 ## Versions
 
-This is spec 2: an Anicel that speaks spec 2 runs every spec-2 plugin.
-Spec 1's plugins — WebAssembly modules — are not read.
+This is spec 2. An Anicel runs every plugin that uses what it or an older
+one brought; what came later, it does not know:
 
-`anicel_spends` came with this SDK's v2.3.0. An Anicel from before it
-refuses a plugin that has one, and reads the same plugin without it.
+| Since Anicel | |
+| --- | --- |
+| 1.0.0 | Spec 2 |
+| 1.0.1 | `anicel_spends` |
+
+`anicel-fx` knows this table. `check` says the first Anicel that reads your
+plugin, and `pack` writes it in the file, so an Anicel older than that says
+which one is needed instead of opening it. Anicel 1.0.0 does not read that
+line yet: it refuses the shader. A plugin that leaves `anicel_spends` out
+runs there too.
+
+Spec 1's plugins — WebAssembly modules — are not read.

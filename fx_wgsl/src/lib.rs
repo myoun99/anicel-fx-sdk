@@ -48,6 +48,7 @@
 // never run as this one's (gpu_engine's kernels/shared/one_checkout.rs).
 const _CHECKOUT: Option<&str> = option_env!("QA_CHECKOUT");
 
+mod anicel;
 mod check;
 mod count;
 mod frame;
@@ -64,6 +65,7 @@ mod tests;
 
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
+pub use anicel::Anicel;
 pub use frame::{Bound, CHUNK_WORD, Cut, FRAME, Frame, INPUT, OUTPUT, ROWS, TOLD, TOLD_WORDS};
 
 /// The host's prelude, appended after every plugin's source.
@@ -144,6 +146,7 @@ pub struct Kernel {
     spends: bool,
     /// Whether the plugin has an [`SPENDS`] ([`Kernel::held`]).
     says: bool,
+    needs: Anicel,
     cut: bool,
     moment: bool,
     shares: bool,
@@ -176,6 +179,12 @@ impl Kernel {
     pub fn most(&self, share: u32) -> u32 {
         let spent = if self.spends { share } else { 0 };
         u32::try_from(self.straight).unwrap_or(u32::MAX).saturating_add(spent)
+    }
+
+    /// The first Anicel that reads the plugin — by what it uses of this
+    /// spec, whatever its maker says ([`Anicel`]).
+    pub fn needs(&self) -> Anicel {
+        self.needs
     }
 
     /// Whether the plugin reads the moment — the frame's number or its
@@ -250,6 +259,7 @@ fn opened(plugin: &str, cut: bool) -> Result<Kernel, Refusal> {
     let (counted, counted_module, counted_info) = reread(counted)?;
     let source = if cut { counted } else { reread(count::count(&module, plugin, false).0)?.0 };
     let render = &counted_module.entry_points[0].function;
+    let has = |name: &str| check::answers(&module, plugin, name).is_some();
     Ok(Kernel {
         source,
         straight: count::straight(&counted_module, render),
@@ -257,7 +267,8 @@ fn opened(plugin: &str, cut: bool) -> Result<Kernel, Refusal> {
         module: counted_module,
         info: counted_info,
         loops,
-        says: check::answers(&module, plugin, SPENDS).is_some(),
+        says: has(SPENDS),
+        needs: anicel::needed(has),
         cut,
         moment: reads_the_moment(&module),
         shares: !group::shared_of(&module, plugin).is_empty(),
