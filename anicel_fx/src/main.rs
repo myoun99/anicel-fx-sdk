@@ -1,8 +1,9 @@
 //! anicel-fx check <folder>
 //!   Checks <folder>/plugin.wgsl as Anicel does, and says why not where
 //!   it would refuse it: file:line:column: reason. Where it would not, the
-//!   first Anicel that reads it, and what a turn of each loop in it spends:
-//!   file:line: a turn of this loop spends so much.
+//!   first Anicel that reads it, and under it, each at its file:line, what
+//!   a turn of each loop in it spends, what another device may draw
+//!   otherwise, and what it asks of a device that not every one gives.
 //! anicel-fx pack <folder> [<file.anifx>]
 //!   Checks it, then packs plugin.wgsl and plugin.json, with the Anicel it
 //!   needs said in it, into <file.anifx> — by default <folder's name>.anifx

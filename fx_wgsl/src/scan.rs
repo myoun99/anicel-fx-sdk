@@ -1,5 +1,78 @@
 //! Reading a plugin's text past its comments: where a body's `{` lies, so
-//! count.rs can put a charge just inside it.
+//! count.rs can put a charge just inside it; what the text declares and
+//! names, and the floats it writes, for the check.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+/// What the text declares at its top: the name, its keyword and where that
+/// stands, and where the whole is written, its attributes and its body with
+/// it.
+pub(crate) struct Declaration<'a> {
+    pub(crate) name: &'a str,
+    keyword: (usize, &'a str),
+    pub(crate) range: Range<usize>,
+}
+
+/// The text's declarations, as they are written. One ends at its `;`, or
+/// with the `}` that closes its body.
+pub(crate) fn declarations(source: &str) -> Vec<Declaration<'_>> {
+    let bytes = source.as_bytes();
+    let words = words(source);
+    let mut found = Vec::new();
+    let (mut start, mut depth, mut at) = (0, 0i32, 0);
+    while at < bytes.len() {
+        if let Some(past) = comment_end(bytes, at) {
+            at = past;
+            continue;
+        }
+        match bytes[at] {
+            b'{' | b'(' | b'[' => depth += 1,
+            b'}' | b')' | b']' => depth -= 1,
+            _ => {}
+        }
+        at += 1;
+        if depth == 0 && matches!(bytes[at - 1], b';' | b'}') {
+            found.extend(declared(source, &words, start..at));
+            start = at;
+        }
+    }
+    found
+}
+
+/// What `range` of the text declares, if it does: its name is the word
+/// after its keyword — past the space a `var` names between `<` and `>`.
+fn declared<'a>(source: &str, words: &[(usize, &'a str)], range: Range<usize>) -> Option<Declaration<'a>> {
+    let mut words = words.iter().filter(|(at, _)| range.contains(at));
+    let &(at, keyword) =
+        words.find(|(_, word)| matches!(*word, "fn" | "const" | "override" | "alias" | "struct" | "var"))?;
+    let past = at + keyword.len();
+    let named = match next_byte(source, past) {
+        Some(b'<') => source[past..range.end].find('>').map(|closing| past + closing)?,
+        _ => past,
+    };
+    let &(_, name) = words.find(|(at, _)| *at >= named)?;
+    Some(Declaration { name, keyword: (at, keyword), range: range.clone() })
+}
+
+/// The text with each `override` a `const`, the same length and lines: the
+/// host sets none, so each is what it says it is by default. The place of
+/// one that says none, otherwise.
+pub(crate) fn overrides_are_constants(source: &str) -> Result<Cow<'_, str>, usize> {
+    let mut text = Cow::Borrowed(source);
+    for Declaration { keyword: (at, keyword), range, .. } in declarations(source) {
+        if keyword != "override" {
+            continue;
+        }
+        if !source[at..range.end].contains('=') {
+            return Err(at);
+        }
+        // Its `@id(…)` goes with it: a constant has none.
+        let before = source[range.start..at].bytes().map(|byte| if byte == b'\n' { '\n' } else { ' ' }).collect::<String>();
+        text.to_mut().replace_range(range.start..at + keyword.len(), &format!("{before}const   "));
+    }
+    Ok(text)
+}
 
 /// The offset just past the first `{` at or after `from` that is outside
 /// comments and parentheses — the body of the loop or function whose text
@@ -107,11 +180,12 @@ fn comment_end(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// Where the first float literal outside comments begins, if one does: a
-/// decimal number with a `.`, an exponent or an `f` · `h` suffix, or a hex
-/// one with a `.` or a `p` exponent (WGSL's literal grammar).
-pub(crate) fn first_float_literal(source: &str) -> Option<usize> {
+/// Where each float literal outside comments begins: a decimal number with
+/// a `.`, an exponent or an `f` · `h` suffix, or a hex one with a `.` or a
+/// `p` exponent (WGSL's literal grammar).
+pub(crate) fn float_literals(source: &str) -> Vec<usize> {
     let bytes = source.as_bytes();
+    let mut found = Vec::new();
     let mut at = 0;
     while at < bytes.len() {
         if let Some(past) = comment_end(bytes, at) {
@@ -158,8 +232,8 @@ pub(crate) fn first_float_literal(source: &str) -> Option<usize> {
             }
         }
         if float {
-            return Some(start);
+            found.push(start);
         }
     }
-    None
+    found
 }

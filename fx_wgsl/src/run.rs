@@ -10,7 +10,10 @@
 //! past an array's end read and written at its last element — wgpu's
 //! `Restrict` for a checked module, the index taken as unsigned (naga's
 //! proc/index.rs names that form; the device's run holds the GPU to it).
-//! It runs only what the check lets through.
+//! It runs what every device answers alike ([`Kernel::differs`]): the
+//! reach and the spend of any plugin, which are integers alone, and the
+//! render of one with no line that may differ. ⛔No floats here: a picture
+//! of them would be one more device's, and a reference to none.
 //!
 //! A group runs as the device runs it: each invocation on a thread of its
 //! own, the group's shared memory zeroed before it starts (Q6 ⓒ), and the
@@ -21,6 +24,7 @@
 
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
+use naga::valid::FunctionInfo;
 use naga::{
     AddressSpace, ArraySize, AtomicFunction, BinaryOperator, Binding, Block, BuiltIn, Expression, Function, Handle,
     Literal, MathFunction, Module, RelationalFunction, ScalarKind, Statement, SwitchValue, TypeInner, UnaryOperator,
@@ -29,11 +33,14 @@ use naga::{
 use crate::{Cut, Frame, Kernel, OUTPUT, REACH, SPENDS, TOLD};
 
 impl Kernel {
-    /// The plugin's reach, as `anicel_reach` answers it with `frame`'s
-    /// values and moment — every invocation's share to spend, as one
-    /// invocation of the render has.
-    pub fn reach(&self, frame: &Frame<'_>) -> Result<u32, Cut> {
-        self.answered(REACH, frame)
+    /// The plugin's reach past its left, top, right and bottom, as
+    /// `anicel_reach` answers it with `frame`'s values and moment — every
+    /// invocation's share to spend, as one invocation of the render has.
+    pub fn reach(&self, frame: &Frame<'_>) -> Result<[u32; 4], Cut> {
+        Ok(match self.answered(REACH, frame)? {
+            Val::U32(reach) => [reach; 4],
+            sides => std::array::from_fn(|side| sides.parts()[side].index()),
+        })
     }
 
     /// `frame` as a run of it is held to its share: that share, or what the
@@ -49,29 +56,27 @@ impl Kernel {
             return Ok(*frame);
         }
         let blind = Frame { in_size: [0, 0], input: &[], rows: &[], ..*frame };
-        let said = self.answered(SPENDS, &blind)?;
+        let said = self.answered(SPENDS, &blind)?.index();
         Ok(Frame { fuel: frame.fuel.min(said), ..*frame })
     }
 
     /// What the plugin's function `name` answers — [`REACH`] or
     /// [`SPENDS`] — run as one invocation with `frame`'s share.
-    fn answered(&self, name: &str, frame: &Frame<'_>) -> Result<u32, Cut> {
-        let world = World::new(&self.module, frame, &[], 1);
+    fn answered(&self, name: &str, frame: &Frame<'_>) -> Result<Val, Cut> {
+        let function = function_named(&self.module, name);
+        let world = World::new(Run { module: &self.module, uses: &self.info[function], invocations: 1 }, frame, &[]);
         let mut machine = Machine::new(&world);
-        let function = machine.function_named(name);
         machine.fresh_invocation();
         machine.set_private("anicel_host_fuel", Val::U32(frame.fuel));
         let answer = machine.call(function, Vec::new());
         world.told()?;
-        match answer {
-            Some(Val::U32(answer)) => Ok(answer),
-            other => unreachable!("the check holds {name} to a u32, and it answered {other:?}"),
-        }
+        Ok(answer.expect("the check holds what the host asks to an answer"))
     }
 
     /// Runs `anicel_render` over every pixel of `frame`'s output, as the
     /// device dispatches it, into `output` (its pixels as the host started
-    /// them — a pixel nothing wrote keeps its word).
+    /// them — a pixel nothing wrote keeps its word). Of a plugin with no
+    /// line that may differ ([`Kernel::differs`]), and of no other.
     pub fn render(&self, frame: &Frame<'_>, output: &mut [u32]) -> Result<(), Cut> {
         self.render_far(frame, output).map(drop)
     }
@@ -79,11 +84,17 @@ impl Kernel {
     /// [`Self::render`], and the farthest any invocation asked a picture
     /// for from its own pixel, across or down ([`TOLD`]).
     pub fn render_far(&self, frame: &Frame<'_>, output: &mut [u32]) -> Result<u32, Cut> {
+        assert!(self.differs.is_empty(), "each device draws it its own way: {:?}", self.differs);
         let frame = &self.held(frame)?;
         let size = self.workgroup_size();
         let groups = self.groups(frame);
         let render = self.render_entry();
-        let world = World::new(&self.module, frame, output, size.iter().product::<u32>() as usize);
+        let run = Run {
+            module: &self.module,
+            uses: self.info.get_entry_point(self.render_index()),
+            invocations: size.iter().product::<u32>() as usize,
+        };
+        let world = World::new(run, frame, output);
         std::thread::scope(|scope| {
             for local in grid(size) {
                 let world = &world;
@@ -118,6 +129,19 @@ impl Kernel {
         world.write_back(output);
         world.told()
     }
+}
+
+fn function_named(module: &Module, name: &str) -> Handle<Function> {
+    module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).map(|(h, _)| h).expect("checked")
+}
+
+/// What is run: a function of `module`'s, by what it `uses` — its calls'
+/// too, as naga's validator has it —, for a group of `invocations`.
+#[derive(Clone, Copy)]
+struct Run<'m> {
+    module: &'m Module,
+    uses: &'m FunctionInfo,
+    invocations: usize,
 }
 
 /// Every place of a grid `size`, x fastest.
@@ -220,6 +244,7 @@ enum Home {
 /// What every invocation of a run reads and writes alike.
 struct World<'m> {
     module: &'m Module,
+    uses: &'m FunctionInfo,
     homes: Vec<Home>,
     fixed: Vec<Option<Val>>,
     shared: Mutex<Vec<Option<Val>>>,
@@ -231,9 +256,11 @@ struct World<'m> {
 }
 
 impl<'m> World<'m> {
-    fn new(module: &'m Module, frame: &Frame<'_>, output: &[u32], invocations: usize) -> Self {
+    fn new(run: Run<'m>, frame: &Frame<'_>, output: &[u32]) -> Self {
+        let Run { module, uses, invocations } = run;
         let mut world = World {
             module,
+            uses,
             homes: Vec::new(),
             fixed: Vec::new(),
             shared: Mutex::new(Vec::new()),
@@ -257,7 +284,7 @@ impl<'m> World<'m> {
                     let home = if crate::frame::written(global.space) { Home::Shared } else { Home::Fixed };
                     (home, Some(typed(module, global.ty, &mut words.iter().peekable())))
                 }
-                AddressSpace::WorkGroup => {
+                AddressSpace::WorkGroup if !uses[handle].is_empty() => {
                     let zero = zero(module, global.ty);
                     world.group_zero.push((index, zero.clone()));
                     (Home::Shared, Some(zero))
@@ -402,7 +429,9 @@ impl<'w, 'm> Machine<'w, 'm> {
             locals: Vec::new(),
             constants: vec![None; module.global_expressions.len()],
         };
-        for (handle, global) in module.global_variables.iter() {
+        // What the run comes to alone: another of the plugin's may hold a
+        // float, which the CPU makes none of.
+        for (handle, global) in module.global_variables.iter().filter(|(handle, _)| !world.uses[*handle].is_empty()) {
             if matches!(world.homes[handle.index()], Home::Private) {
                 let start = match global.init {
                     Some(init) => machine.constant(init),
@@ -412,10 +441,6 @@ impl<'w, 'm> Machine<'w, 'm> {
             }
         }
         machine
-    }
-
-    fn function_named(&self, name: &str) -> Handle<Function> {
-        self.module.functions.iter().find(|(_, f)| f.name.as_deref() == Some(name)).map(|(h, _)| h).expect("checked")
     }
 
     fn fresh_invocation(&mut self) {
@@ -540,6 +565,10 @@ impl<'w, 'm> Machine<'w, 'm> {
                         AtomicFunction::Add => binary(BinaryOperator::Add, &before, &operand),
                         AtomicFunction::Min => math2(MathFunction::Min, &before, &operand),
                         AtomicFunction::Max => math2(MathFunction::Max, &before, &operand),
+                        AtomicFunction::Subtract => binary(BinaryOperator::Subtract, &before, &operand),
+                        AtomicFunction::And => binary(BinaryOperator::And, &before, &operand),
+                        AtomicFunction::InclusiveOr => binary(BinaryOperator::InclusiveOr, &before, &operand),
+                        AtomicFunction::ExclusiveOr => binary(BinaryOperator::ExclusiveOr, &before, &operand),
                         other => unreachable!("the check refuses {other:?}"),
                     };
                     before

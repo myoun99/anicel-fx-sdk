@@ -40,13 +40,15 @@ pub const INVERT: Example = example!("invert");
 pub const IRIS: Example = example!("iris");
 /// Fill from a layer.
 pub const LAYER: Example = example!("layer");
+/// Ripple.
+pub const RIPPLE: Example = example!("ripple");
 /// Shadow.
 pub const SHADOW: Example = example!("shadow");
 /// Shared box blur.
 pub const SHARED_BLUR: Example = example!("shared_blur");
 
 /// Every example, by its folder's name.
-pub const EXAMPLES: [Example; 7] = [BLINK, BLUR, INVERT, IRIS, LAYER, SHADOW, SHARED_BLUR];
+pub const EXAMPLES: [Example; 8] = [BLINK, BLUR, INVERT, IRIS, LAYER, RIPPLE, SHADOW, SHARED_BLUR];
 
 /// Reads one of its layers far, on one side alone.
 pub const BESIDE: &str = fixture!("beside");
@@ -55,7 +57,7 @@ pub const BESIDE: &str = fixture!("beside");
 pub const DISPLACE: &str = fixture!("displace");
 /// Never ends, in its render and in its reach — what the count cuts.
 pub const ENDLESS: &str = fixture!("endless");
-/// Halves the red channel through a float — refused.
+/// Halves the red channel through a float.
 pub const FLOAT: &str = fixture!("float");
 /// A group's sum through its workgroup's memory and barriers.
 pub const GROUP_SUM: &str = fixture!("group_sum");

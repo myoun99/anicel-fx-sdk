@@ -3,12 +3,17 @@
 Write effects for Anicel as GPU kernels. A plugin is one compute shader in
 WGSL, `plugin.wgsl`, and what it says of itself, `plugin.json`, packed into
 an `.anifx`. Anicel runs the shader on the GPU of every device it runs on —
-Windows, Mac, Linux, Android, iPad and iPhone — in integers alone, so every
-device draws the same picture.
+Windows, Mac, Linux, Android, iPad and iPhone.
+
+**Will it draw the same picture on every device?** `anicel-fx check` tells
+you. It names each line that another device may answer otherwise, and why. A
+plugin it names no such line of draws the same picture everywhere, to the
+last bit. [Alike on every device](#alike-on-every-device) says how to stay
+that way, and when you need not.
 
 | Here | What it is |
 | --- | --- |
-| `anicel_fx/` | The `anicel-fx` command — `check` and `pack` — and `examples/`, seven plugins ([The examples](#the-examples)). Copy an example's folder to start your own. |
+| `anicel_fx/` | The `anicel-fx` command — `check` and `pack` — and `examples/`, eight plugins ([The examples](#the-examples)). Copy an example's folder to start your own. |
 | `fx_wgsl/` | What Anicel itself reads a plugin with: the check, the counting that stops a plugin that never ends, the CPU run, and `src/prelude.wgsl`, the functions a plugin calls. Its documentation (`cargo doc --open` in that folder) is the spec in full — this page only walks around it. |
 
 The SDK is MIT ([LICENSE](LICENSE)); each folder carries the same text in
@@ -32,10 +37,12 @@ anicel-fx check anicel_fx/examples/shadow
 anicel-fx pack anicel_fx/examples/shadow
 ```
 
-`check` says `ok`, the first Anicel that reads the plugin
-([Versions](#versions)), and under it what a turn of each loop spends —
-what [`anicel_spends`](#pluginwgsl) adds up —, or where Anicel would refuse
-the shader and why —
+`check` says `ok` and the first Anicel that reads the plugin
+([Versions](#versions)). Under it come what a turn of each loop spends —
+what [`anicel_spends`](#pluginwgsl) adds up —, the lines another device may
+draw otherwise, and what the plugin asks of a device that some do not give
+([Large groups](#large-groups)). Or it says where Anicel would refuse the
+shader and why —
 ``plugin.wgsl:26:7: name `cast` is a reserved keyword``. `pack` checks it,
 then writes `shadow.anifx` here — named for the folder, or the file you
 name after it: a zip of the folder's `plugin.wgsl` and `plugin.json`, the
@@ -67,7 +74,8 @@ fn anicel_spends() -> u32 { … }  // if a pixel loops
   pixel.
 - `anicel_reach` says how many pixels past each edge the effect reads — a
   shadow, a glow, a blur. The input is that much wider each way, so the
-  effect has room.
+  effect has room. One that reads farther on some sides may answer a
+  `vec4<u32>` instead: past the left, the top, the right and the bottom.
 - `anicel_spends`, which a plugin may leave out, says the most a pixel
   spends in its loops for the values it is given. Anicel hands the GPU as
   much of the picture at a time as it would finish soon were every pixel to
@@ -86,17 +94,25 @@ after your source (`fx_wgsl/src/prelude.wgsl`):
 | `anicel_here() -> vec2<i32>` | The canvas place of the pixel this invocation writes. |
 | `anicel_in(x: i32, y: i32) -> u32` | The input's pixel at a canvas place — transparent outside it. |
 | `anicel_row(slot: i32, x: i32, y: i32) -> u32` | The pixel of the layer a layer value names — transparent where it names none. |
+| `anicel_in_between(x: f32, y: f32) -> vec4<f32>` | The input at a place between pixels: the four around it mixed, weighed by their alpha. Straight r, g, b, a from 0 to 1. It reads one pixel past the place, which a reach counts. |
+| `anicel_row_between(slot: i32, x: f32, y: f32) -> vec4<f32>` | The same of the layer a layer value names. |
 | `anicel_value(i: i32, k: i32) -> i32` | Word `k` (0 to 3) of value `i`, in the order of `"params"`. |
+| `anicel_float(i: i32, k: i32) -> f32` | The same as a float: a number or an angle as it is, a point's x and y in canvas pixels, a color's r, g, b, a from 0 to 1. |
+| `anicel_size() -> vec2<i32>` | The whole picture's size in output pixels. Its places run from (0, 0); a run may draw a part of it. |
 | `anicel_out(rgba: u32)` | Writes this invocation's pixel. |
 | `anicel_frame()`, `anicel_time()`, `anicel_rate()`, `anicel_scale()` | The frame's number; its time in seconds; the frames a second; the output pixels a canvas pixel — the last three Q.16. |
 
 Things every plugin meets:
 
-- **Integers only.** No float type or value anywhere: the values cross as
-  integers once, so every device draws the same picture. A number, an
-  angle and a point are Q.16 (`65536` is one); a color is 16 bits a
-  channel — r, g, b, a in words 0 to 3; a checkbox 0 or 1; a menu its
+- **Values come both ways.** `anicel_value` gives a number, an angle and a
+  point in Q.16 (`65536` is one), which holds ±32768 — a value past that
+  comes as the end it is past; a color 16 bits a channel — r, g, b, a in words 0 to 3; a checkbox 0 or 1; a menu its
   choice's place; a layer its slot, or -1 where it names none.
+  `anicel_float` gives the same as floats, a number whole at any size.
+- **What Anicel asks before it draws is integers.** `anicel_reach`,
+  `anicel_spends` and all they read hold no float: Anicel asks them on the
+  CPU, plans the picture by what they say, and every device is to plan it
+  alike.
 - **Pixels are straight RGBA8**, one `u32` each: `unpack4xU8` gives r, g,
   b, a as x, y, z, w, and `pack4xU8` makes one. Mix colors weighed by their
   alpha, as Shadow does.
@@ -107,11 +123,16 @@ Things every plugin meets:
   Anicel's preferences, or what `anicel_spends` says where that is less —,
   and a loop that spends it is cut, at the same turn on every device: a
   plugin that never ends cannot stall Anicel.
-- **A group may share.** `anicel_render` may use workgroup memory,
-  `workgroupBarrier` and atomic add, min and max, in groups of 256
-  invocations at most. Where the groups fall on the canvas is the host's
-  to choose, run by run: share to draw faster, never to draw otherwise —
-  Shared box blur draws what Box blur draws.
+- **A group may share.** `anicel_render`, and the functions it calls, may
+  use workgroup memory, `workgroupBarrier` and atomics. Where the groups
+  fall on the canvas is the host's to choose, run by run: share to draw
+  faster, never to draw otherwise — Shared box blur draws what Box blur
+  draws. A barrier must be met by the whole group, and a loop that waits
+  at one left by the whole group at once: Anicel refuses what it cannot
+  show to be so, because an invocation left waiting would hold the device
+  of whoever opens the project.
+- **An `override` is what it says it is.** Anicel sets none, so each needs
+  its `= …`.
 - **The `anicel_` names are the host's**, but `anicel_render`,
   `anicel_reach` and `anicel_spends`.
 - **Frames come in any order**, and there is no clock: a frame draws the
@@ -119,6 +140,36 @@ Things every plugin meets:
   `anicel_time()`, as Blink does.
 
 `fx_wgsl/src/check.rs` says the rules in full.
+
+### Alike on every device
+
+Four things may come out otherwise on another device. None of them stops a
+plugin; `anicel-fx check` names every line that holds one.
+
+| | Why | To stay alike |
+| --- | --- | --- |
+| Floats | Each device rounds them, and works out `sin`, `pow`, `sqrt` or a division, in a last place of its own. A pixel may come out one step (of 255) apart. | Draw in integers: a length in Q.16 or Q.8, a color in bytes, rounded by adding half before the shift. A product must fit 32 bits, so cut both factors first, as Shadow does. Iris has a sine in integers, from an angle in degrees. |
+| Shared memory written past the invocation's own cell | Where two invocations write one cell, the device picks which stays. | Write to the cell your own `local_invocation_index` names, or your `local_invocation_id` for each axis. |
+| Shared memory written and read, or written by two kinds of atomics, with no barrier between | The device picks which comes first. | Put a `workgroupBarrier` between: write, wait, read. Shared box blur does. |
+| An atomic that swaps (`atomicExchange`), or whose answer you read | The answer is the order the invocations came in. | Add, or take the least, the most, or a bit's and, or, xor, and read the total after a barrier. |
+
+The check is careful: it names what it cannot show to be alike, so a line it
+names may be alike all the same. A step of 255 in a blur or a warp is not
+seen; it matters where a picture is compared bit for bit, or where a plugin
+decides by a float — `if (x > 0.5)` may fall on either side. Round to an
+integer first and decide by that.
+
+Arrays you index by a value that changes, kept in a function or in
+`var<private>`, are slow on many phones and tablets: a small one read a few
+times a pixel can cost more than all the rest. Write the choice out with
+`select`, or work the number out.
+
+### Large groups
+
+Every device Anicel runs on gives a group 256 invocations, 256 across or
+down, and 16384 bytes of shared memory, of which Anicel keeps 16. You may use
+more. `anicel-fx check` says so. A device that gives less does not install
+the plugin, and Anicel says what is lacking.
 
 ### plugin.json
 
@@ -170,6 +221,7 @@ call every host function and read every kind of value.
 | `shadow` | Values of a few kinds, a reach, the canvas's scale, and mixing straight pixels. |
 | `blur` | Box blur: a counted loop, and a reach and a spend a value sets. |
 | `layer` | Fill from a layer: reading the layer a value names. |
+| `ripple` | Drawing with floats: values as they are, a sine, reading between pixels and the picture's size — and a reach that stays in integers. |
 | `iris` | The other kinds — a point, a menu, an angle and a checkbox — and turning by an angle in integers alone. |
 | `blink` | The moment: the frame's number, its time and the frames a second. |
 | `shared_blur` | Shared box blur: a group's memory and its barrier. |
@@ -183,11 +235,13 @@ one brought; what came later, it does not know:
 | --- | --- |
 | 1.0.0 | Spec 2 |
 | 1.0.1 | `anicel_spends` |
+| 1.0.2 | Floats, `anicel_float`, `anicel_in_between`, `anicel_row_between` and `anicel_size` · shared memory written and read as you like, and in functions `anicel_render` calls · every atomic · `override` · a reach for each side · groups past 256 invocations or 16384 bytes |
 
 `anicel-fx` knows this table. `check` says the first Anicel that reads your
 plugin, and `pack` writes it in the file, so an Anicel older than that says
-which one is needed instead of opening it. Anicel 1.0.0 does not read that
-line yet: it refuses the shader. A plugin that leaves `anicel_spends` out
-runs there too.
+which one is needed instead of opening it: 1.0.1 says `The FX plugin
+"ripple.anifx" needs Anicel 1.0.2 or later.` Anicel 1.0.0 does not read that
+line yet: it refuses the shader, at the first line it does not know. A plugin
+that uses none of what came later runs there too.
 
 Spec 1's plugins — WebAssembly modules — are not read.

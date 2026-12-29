@@ -20,9 +20,12 @@ use std::collections::HashMap;
 
 use naga::{AddressSpace, Binding, Block, BuiltIn, Expression, Function, Handle, Module, Span, Statement};
 
+use crate::walk::Comes;
+
 /// The prelude's functions whose answer is the same for every invocation
 /// given the same arguments: the values and the moment.
-const UNIFORM_PRELUDE: [&str; 5] = ["anicel_value", "anicel_frame", "anicel_time", "anicel_rate", "anicel_scale"];
+const UNIFORM_PRELUDE: [&str; 7] =
+    ["anicel_value", "anicel_float", "anicel_frame", "anicel_time", "anicel_rate", "anicel_scale", "anicel_size"];
 
 /// The answer for one function.
 pub(crate) struct Uniformity {
@@ -31,15 +34,25 @@ pub(crate) struct Uniformity {
     loops: HashMap<*const Block, bool>,
     /// The first barrier some invocations may pass by.
     apart: Option<Span>,
+    /// Each call that comes to a barrier, with which of its arguments the
+    /// whole group holds alike.
+    waiting_calls: Vec<(Handle<Function>, Vec<bool>)>,
 }
 
 impl Uniformity {
+    /// The calls that come to a barrier, each with which of its arguments
+    /// the group holds alike: what the callee is to be shown with.
+    pub(crate) fn waiting_calls(&self) -> &[(Handle<Function>, Vec<bool>)] {
+        &self.waiting_calls
+    }
+
     /// Whether the group leaves the loop whose body is `body` together.
     pub(crate) fn leaves_together(&self, body: &Block) -> bool {
         self.loops.get(&(body as *const Block)).copied().unwrap_or(false)
     }
 
-    /// The first barrier that stands where control flow is not uniform —
+    /// The first barrier — or call that comes to one — that stands where
+    /// control flow is not uniform —
     /// after a return some invocations took, or under a condition they do
     /// not hold alike — if one does. naga's validator asks this too, with
     /// its own analysis; this one does not lean on it.
@@ -49,24 +62,27 @@ impl Uniformity {
 }
 
 /// Analyses `function`, its arguments uniform where `arguments` says, and
-/// every plugin function it calls, each answer kept in `callees`.
+/// every plugin function it calls, each answer kept in `callees`; `waiting`
+/// says what comes to a barrier.
 pub(crate) fn analyse(
     module: &Module,
     function: &Function,
     arguments: &[bool],
     callees: &mut HashMap<Handle<Function>, bool>,
+    waiting: &Comes,
 ) -> Uniformity {
-    let mut walk = Walk::new(module, function, arguments.to_vec(), callees);
+    let mut walk = Walk::new(module, function, arguments.to_vec(), callees, waiting);
     loop {
         walk.changed = false;
         walk.apart = None;
+        walk.waiting_calls.clear();
         walk.memo = vec![None; function.expressions.len()];
         walk.block(&function.body, true);
         if !walk.changed {
             break;
         }
     }
-    Uniformity { loops: walk.loops, apart: walk.apart }
+    Uniformity { loops: walk.loops, apart: walk.apart, waiting_calls: walk.waiting_calls }
 }
 
 /// Whether `render`'s argument `index` is the same for the whole group.
@@ -86,6 +102,8 @@ struct Walk<'m, 'c> {
     /// Each call's result, with what was called and with what.
     calls: HashMap<Handle<Expression>, (Handle<Function>, &'m [Handle<Expression>])>,
     callees: &'c mut HashMap<Handle<Function>, bool>,
+    waiting: &'c Comes,
+    waiting_calls: Vec<(Handle<Function>, Vec<bool>)>,
     memo: Vec<Option<bool>>,
     /// Whether this function's every return gives a uniform value in
     /// uniform control flow.
@@ -100,6 +118,7 @@ impl<'m, 'c> Walk<'m, 'c> {
         function: &'m Function,
         arguments: Vec<bool>,
         callees: &'c mut HashMap<Handle<Function>, bool>,
+        waiting: &'c Comes,
     ) -> Self {
         let mut walk = Walk {
             module,
@@ -109,6 +128,8 @@ impl<'m, 'c> Walk<'m, 'c> {
             loops: HashMap::new(),
             calls: HashMap::new(),
             callees,
+            waiting,
+            waiting_calls: Vec::new(),
             memo: Vec::new(),
             returns_alike: true,
             apart: None,
@@ -160,7 +181,8 @@ impl<'m, 'c> Walk<'m, 'c> {
         let alike = if name.starts_with("anicel_") {
             UNIFORM_PRELUDE.contains(&name)
         } else {
-            let mut inner = Walk::new(self.module, function, vec![true; function.arguments.len()], self.callees);
+            let alike = vec![true; function.arguments.len()];
+            let mut inner = Walk::new(self.module, function, alike, self.callees, self.waiting);
             loop {
                 inner.changed = false;
                 inner.returns_alike = true;
@@ -187,9 +209,14 @@ impl<'m, 'c> Walk<'m, 'c> {
     /// flow after it still is.
     fn block(&mut self, block: &'m Block, mut alike: bool) -> bool {
         for (statement, span) in block.span_iter() {
-            let barrier = matches!(statement, Statement::ControlBarrier(_) | Statement::WorkGroupUniformLoad { .. });
-            if barrier && !alike && self.apart.is_none() {
-                self.apart = Some(*span);
+            if self.waiting.at(statement) {
+                if !alike && self.apart.is_none() {
+                    self.apart = Some(*span);
+                }
+                if let Statement::Call { function, arguments, .. } = statement {
+                    let alike = arguments.iter().map(|&argument| self.expr(argument)).collect();
+                    self.waiting_calls.push((*function, alike));
+                }
             }
             alike = self.statement(statement, alike);
         }

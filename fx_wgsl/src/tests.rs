@@ -1,13 +1,14 @@
 use crate::sources::{BESIDE, DISPLACE, ENDLESS, EXAMPLES, FLOAT, GROUP_SUM, HISTOGRAM, MIRROR, ROW_BLUR};
-use crate::{Cut, Frame, Kernel, PRELUDE, Refusal, open, open_uncut};
+use crate::{Anicel, Asks, Cut, EVERY_DEVICE, Frame, Kernel, PRELUDE, Refusal, Value, open, open_uncut};
 
 const INVERT: &str = crate::sources::INVERT.wgsl;
 const BLUR: &str = crate::sources::BLUR.wgsl;
 const LAYER: &str = crate::sources::LAYER.wgsl;
 
 /// What a reach is asked: the values and the moment, no picture.
-fn ask(values: &[[i32; 4]], fuel: u32) -> Frame<'_> {
+fn ask<'a>(values: &[[i32; 4]], fuel: u32) -> Frame<'a> {
     Frame {
+        size: [0, 0],
         out_origin: [0, 0],
         out_size: [0, 0],
         in_origin: [0, 0],
@@ -19,12 +20,20 @@ fn ask(values: &[[i32; 4]], fuel: u32) -> Frame<'_> {
         fuel,
         input: &[],
         rows: &[],
-        values,
+        values: Vec::leak(values.iter().map(|&words| Value { words, ..Value::default() }).collect()),
     }
 }
 
+/// What `kernel` answers its reach with, alike on every side.
+fn reach_of(kernel: &Kernel, frame: &Frame<'_>) -> Result<u32, Cut> {
+    kernel.reach(frame).map(|[left, sides @ ..]| {
+        assert_eq!(sides, [left; 3], "one reach for every side");
+        left
+    })
+}
+
 /// A run over `size` at canvas (10, 20), its input `reach` wider.
-fn picture<'a>(size: [i32; 2], reach: i32, input: &'a [u32], rows: &'a [u32], values: &'a [[i32; 4]]) -> Frame<'a> {
+fn picture<'a>(size: [i32; 2], reach: i32, input: &'a [u32], rows: &'a [u32], values: &[[i32; 4]]) -> Frame<'a> {
     Frame {
         out_origin: [10, 20],
         out_size: size,
@@ -59,7 +68,7 @@ fn pixel(r: u32, g: u32, b: u32, a: u32) -> u32 {
 }
 
 #[test]
-fn the_fixtures_open_but_the_float() {
+fn the_fixtures_open_and_all_but_the_float_draw_alike_on_every_device() {
     let fixtures = [
         ("invert", INVERT),
         ("endless", ENDLESS),
@@ -73,11 +82,22 @@ fn the_fixtures_open_but_the_float() {
         ("beside", BESIDE),
     ];
     for (name, source) in fixtures {
-        open(source).unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let kernel = open(source).unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        assert_eq!(kernel.differs(), [], "{name}");
+        assert!(kernel.needs() <= Anicel(1, 0, 1), "{name}: an older Anicel reads it still");
     }
-    let refused = refusal(FLOAT);
-    assert_eq!(refused.line, 5, "at the f32 line: {refused}");
-    assert!(refused.why.contains("float"), "{refused}");
+    assert_eq!(told(FLOAT), [(5, "a float")]);
+}
+
+/// The lines `source` is told of, each with the first words of why.
+fn told(source: &str) -> Vec<(u32, &'static str)> {
+    let said = |why: &'static str| {
+        ["a float", "an atomic that swaps", "shared memory written past", "shared memory written and read"]
+            .into_iter()
+            .find(|start| why.starts_with(start))
+            .unwrap_or_else(|| panic!("a why of its own: {why}"))
+    };
+    opened(source).differs().iter().map(|differs| (differs.line, said(differs.why))).collect()
 }
 
 #[test]
@@ -104,14 +124,14 @@ fn a_pixel_past_the_output_is_written_by_no_invocation() {
 #[test]
 fn the_blur_answers_its_reach_from_its_value() {
     let kernel = opened(BLUR);
-    assert_eq!(kernel.reach(&ask(&[[3 << 16, 0, 0, 0]], 1_000_000)), Ok(3));
-    assert_eq!(kernel.reach(&ask(&[[100 << 16, 0, 0, 0]], 1_000_000)), Ok(64), "clamped");
-    assert_eq!(kernel.reach(&ask(&[], 1_000_000)), Ok(0), "a value past the declared ones is 0");
+    assert_eq!(reach_of(&kernel, &ask(&[[3 << 16, 0, 0, 0]], 1_000_000)), Ok(3));
+    assert_eq!(reach_of(&kernel, &ask(&[[100 << 16, 0, 0, 0]], 1_000_000)), Ok(64), "clamped");
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000_000)), Ok(0), "a value past the declared ones is 0");
     // In output pixels, as the SDK's README teaches (fx-plugin-sdk-fixes-
     // before-release, 검증 12-09: the example read canvas pixels as output).
     let reach = |scale_q16: i32, radius: i32| {
         let values = [[radius, 0, 0, 0]];
-        kernel.reach(&Frame { scale_q16, ..ask(&values, 1_000_000) })
+        reach_of(&kernel, &Frame { scale_q16, ..ask(&values, 1_000_000) })
     };
     assert_eq!(reach(2 << 16, 3 << 16), Ok(6), "twice the canvas's at twice its scale");
     assert_eq!(reach(1 << 15, 3 << 16), Ok(1), "half of 3, cut to whole pixels");
@@ -160,7 +180,7 @@ fn the_layer_reader_reads_the_slot_its_value_names() {
 #[test]
 fn the_endless_plugin_is_cut_in_its_reach_and_its_render() {
     let kernel = opened(ENDLESS);
-    assert_eq!(kernel.reach(&ask(&[], 10_000)), Err(Cut));
+    assert_eq!(reach_of(&kernel, &ask(&[], 10_000)), Err(Cut));
     let input = [0u32; 4];
     let mut output = [0u32; 4];
     let frame = Frame { fuel: 10_000, ..picture([2, 2], 0, &input, &[], &[]) };
@@ -183,8 +203,8 @@ fn a_plugin_is_cut_at_the_one_turn_its_share_runs_out_at() {
     let kernel = opened(&plugin("", "", "var n = 0u;\nfor (var i = 0u; i < 10u; i++) { n += 1u; }\nreturn n;"));
     let turn = first_turn(&kernel);
     assert!(turn > 1, "a turn costs its size, not one: {turn}");
-    assert_eq!(kernel.reach(&ask(&[], 10 * turn)), Ok(10));
-    assert_eq!(kernel.reach(&ask(&[], 10 * turn - 1)), Err(Cut));
+    assert_eq!(reach_of(&kernel, &ask(&[], 10 * turn)), Ok(10));
+    assert_eq!(reach_of(&kernel, &ask(&[], 10 * turn - 1)), Err(Cut));
 }
 
 #[test]
@@ -380,7 +400,52 @@ fn a_shift_takes_its_amount_mod_32_as_wgsl_has_it() {
     assert!(plugin_part.contains("let by = vec2<u32>(33u, 40u) + at.xy;"), "a let as it is written:\n{plugin_part}");
     assert!(plugin_part.contains("1u << (((n) % 32u))"), "an argument, where it is used:\n{plugin_part}");
     // 1 << 35 is 8; 8 << 69 is 256; 1 << 69 is 32; far is 69 still.
-    assert_eq!(kernel.reach(&picture([1, 1], 0, &[0], &[], &[])), Ok(256 + 32 + 69_000));
+    assert_eq!(reach_of(&kernel, &picture([1, 1], 0, &[0], &[], &[])), Ok(256 + 32 + 69_000));
+}
+
+#[test]
+fn a_product_shifted_down_is_kept_whole() {
+    // A Galaxy Tab's GPU shifts the number and not the product, unless the
+    // product is a sum: the host's zero makes it one.
+    let source = "const five = 5u;\n\
+                  fn anicel_reach() -> u32 {\n\
+                  let x = u32(anicel_value(0, 0));\n\
+                  let p = 7u * x;\n\
+                  let q = i32(x) * -9;\n\
+                  let v = (vec2<u32>(x, x + 1u) * vec2<u32>(3u, 5u)) >> vec2<u32>(1u);\n\
+                  return ((five * x) >> 1u) + (p >> 2u) + (p >> 3u) + u32(q >> 1u) + (u32(i32(x) * 11) >> 3u) + v.x + v.y\n\
+                  + ((x * 3u * x) >> 1u) + (((5u * x) >> 1u) >> (x & 1u));\n}\n\
+                  @compute @workgroup_size(8, 8)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) { anicel_out((3u * at.x) >> 1u); }\n";
+    let kernel = opened(source);
+    for kept in [
+        "five * x + anicel_host_frame.spare)",
+        // Shifted twice, and kept once.
+        "let p = 7u * x + anicel_host_frame.spare;",
+        "let q = i32(x) * -9 + i32(anicel_host_frame.spare);",
+        "vec2<u32>(3u, 5u) + anicel_host_frame.spare)",
+        "u32(i32(x) * 11 + i32(anicel_host_frame.spare))",
+        "x * 3u * x + anicel_host_frame.spare)",
+        "((5u * x + anicel_host_frame.spare) >>",
+        "3u * at.x + anicel_host_frame.spare)",
+    ] {
+        assert!(kernel.source().contains(kept), "{kept}:\n{}", kernel.source().split("// ── ").next().unwrap());
+    }
+    let x = 1237u32;
+    let parts = [
+        (5 * x) >> 1,
+        (7 * x) >> 2,
+        (7 * x) >> 3,
+        ((x as i32 * -9) >> 1) as u32,
+        (x * 11) >> 3,
+        (3 * x) >> 1,
+        (5 * (x + 1)) >> 1,
+        (x * 3 * x) >> 1,
+        ((5 * x) >> 1) >> (x & 1),
+    ];
+    let wgsl = parts.into_iter().fold(0, u32::wrapping_add);
+    assert_eq!(reach_of(&kernel, &ask(&[[x as i32, 0, 0, 0]], 1_000)), Ok(wgsl));
+    let left = opened(&plugin("", "anicel_out(((3u * at.x + 1u) >> 1u) + ((at.x * at.y) >> 1u) + ((3u * at.x) << 1u));", "return 0u;"));
+    assert!(!left.source().split("// ── ").next().unwrap().contains("spare"), "a sum, a product of no number, a shift up");
 }
 
 #[test]
@@ -406,7 +471,7 @@ fn braces_in_comments_do_not_move_a_charge() {
         "",
         "var n = 0u;\nfor (var i = 0u; i < 3u; i++) /* { */ // {\n{ n += 1u; }\nreturn n;",
     ));
-    assert_eq!(kernel.reach(&ask(&[], 1_000_000)), Ok(3));
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000_000)), Ok(3));
     assert!(kernel.source().contains("// {\n{ if anicel_host_spend("), "{}", kernel.source());
 }
 
@@ -434,7 +499,7 @@ fn a_builtin_over_four_bytes_is_called_through_the_prelude() {
     ] {
         assert_eq!(plugin_part.matches(called).count(), 1, "{called}:\n{plugin_part}");
     }
-    assert_eq!(kernel.reach(&ask(&[[0x0403_0201, 0, 0, 0]], 1_000)), Ok(7 ^ 0x0403_0201));
+    assert_eq!(reach_of(&kernel, &ask(&[[0x0403_0201, 0, 0, 0]], 1_000)), Ok(7 ^ 0x0403_0201));
 }
 
 #[test]
@@ -472,7 +537,7 @@ fn a_builtin_over_four_bytes_gives_what_wgsl_says() {
     ];
     for (reach, words, wgsl) in cases {
         let kernel = opened(&plugin("", "anicel_out(0u);", &reach));
-        assert_eq!(kernel.reach(&ask(&[words], 1_000)), Ok(wgsl), "{reach}");
+        assert_eq!(reach_of(&kernel, &ask(&[words], 1_000)), Ok(wgsl), "{reach}");
     }
 }
 
@@ -491,7 +556,7 @@ fn the_integers_are_wgsls() {
          return u32(a) | u32(b) << 1u | u32(c) << 2u | u32(d) << 3u;",
     ));
     let values = [[0, -1, i32::MIN, 33]];
-    assert_eq!(kernel.reach(&ask(&values, 1_000_000)), Ok(0b1111));
+    assert_eq!(reach_of(&kernel, &ask(&values, 1_000_000)), Ok(0b1111));
 }
 
 #[test]
@@ -505,19 +570,26 @@ fn the_frame_crosses_member_by_member() {
     let names: Vec<_> = members.iter().map(|m| m.name.as_deref().unwrap_or("")).collect();
     assert_eq!(
         names,
-        ["out_origin", "out_size", "in_origin", "in_size", "rows", "values", "frame", "time_q16", "rate_q16", "scale_q16", "fuel", "spare", "chunk"]
+        [
+            "out_origin", "out_size", "in_origin", "in_size", "rows", "values", "frame", "time_q16", "rate_q16",
+            "scale_q16", "fuel", "spare", "chunk", "size",
+        ]
     );
     let offsets: Vec<_> = members.iter().map(|m| m.offset).collect();
-    assert_eq!(offsets, [0, 8, 16, 24, 32, 36, 40, 44, 48, 52, 56, 60, 64]);
-    assert_eq!(span, 72);
+    assert_eq!(offsets, [0, 8, 16, 24, 32, 36, 40, 44, 48, 52, 56, 60, 64, 72]);
+    assert_eq!(span, 80);
 }
 
 #[test]
 fn a_frame_binds_its_words_as_the_prelude_reads_them() {
     let input = [7u32, 8, 9, 10, 11, 12];
     let rows = [1u32; 12];
-    let values = [[1, -2, 3, i32::MIN], [5, 6, 7, 8]];
+    let values = [
+        Value { words: [1, -2, 3, i32::MIN], floats: [0.5, -0.0, 1e30, 1.0] },
+        Value { words: [5, 6, 7, 8], floats: [70000.25, 0.0, 0.0, 0.0] },
+    ];
     let frame = Frame {
+        size: [14, 15],
         out_origin: [-3, 4],
         out_size: [5, 6],
         in_origin: [-7, 8],
@@ -534,10 +606,11 @@ fn a_frame_binds_its_words_as_the_prelude_reads_them() {
     let output = [42u32; 3];
     let word = |name: &str| frame.bound(name, &output).expect(name).into_owned();
     let signed = |words: &[i32]| words.iter().map(|&w| w as u32).collect::<Vec<_>>();
-    assert_eq!(word("anicel_host_frame"), signed(&[-3, 4, 5, 6, -7, 8, 3, 2, 2, 2, 9, -10, 11, 12, 13, 0, 0, 0]));
+    assert_eq!(word("anicel_host_frame"), signed(&[-3, 4, 5, 6, -7, 8, 3, 2, 2, 2, 9, -10, 11, 12, 13, 0, 0, 0, 14, 15]));
     assert_eq!(word("anicel_host_input"), input);
     assert_eq!(word("anicel_host_rows"), rows);
-    assert_eq!(word("anicel_host_values"), signed(&[1, -2, 3, i32::MIN, 5, 6, 7, 8]));
+    let floats = [0.5f32, -0.0, 1e30, 1.0, 70000.25, 0.0, 0.0, 0.0].map(f32::to_bits);
+    assert_eq!(word("anicel_host_values"), [signed(&[1, -2, 3, i32::MIN, 5, 6, 7, 8]), floats.to_vec()].concat());
     assert_eq!(word(crate::OUTPUT), output);
     assert_eq!(word(crate::TOLD), [0; crate::TOLD_WORDS], "not cut, and having read nothing");
     assert_eq!(frame.bound("anicel_host_fuel", &output), None, "a private is not bound");
@@ -630,20 +703,24 @@ fn what_the_check_refuses_and_why() {
     let spends = |function: &str| format!("{}{function}", plugin("", render, reach));
     let cases: [(&str, String, &str); 26] = [
         ("a spend of i32", spends("fn anicel_spends() -> i32 { return 1; }"), "says what a pixel spends"),
+        ("a spend for each side", spends("fn anicel_spends() -> vec4<u32> { return vec4<u32>(); }"), "says what a pixel spends"),
         ("a spend of something", spends("fn anicel_spends(x: u32) -> u32 { return x; }"), "says what a pixel spends"),
         ("a spend that is no function", plugin("const anicel_spends = 5u;", render, reach), "names are the host's"),
-        ("a float literal", plugin("", "let x = 1.5;", reach), "no float"),
-        ("a float conversion", plugin("", "let x = u32(f32(at.x));", reach), "no float"),
+        ("a float literal asked", plugin("", render, "let x = 1.5;\nreturn 0u;"), "no float in what"),
+        ("a float conversion asked", plugin("", render, "return u32(f32(3));"), "`f32` — no float in what"),
+        ("a float value asked", plugin("", render, "return u32(anicel_float(0, 0));"), "no float in what"),
+        ("a float a helper of the reach's makes", plugin("fn far() -> u32 { return u32(anicel_float(0, 0)); }", render, "return far();"), "no float in what"),
+        ("a float in what the reach names", plugin("const HALF = 0.5;\nconst FAR = u32(HALF * 8);", render, "return FAR;"), "no float in what"),
+        ("a float in a spend", spends("fn anicel_spends() -> u32 { return u32(sqrt(4)); }"), "`sqrt` — no float in what"),
         ("a texture", plugin("@group(1) @binding(0) var picture: texture_2d<u32>;", render, reach), "no texture"),
         ("its own binding", plugin("@group(1) @binding(0) var<storage> extra: array<u32>;", render, reach), "binds nothing"),
-        ("another's cell written", plugin("var<workgroup> tile: array<u32, 256>;", "tile[0] = 1u;", reach), "own cell"),
-        ("a barrier in a helper", plugin("fn wait() { workgroupBarrier(); }", "wait();", reach), "anicel_render's own"),
+        ("shared memory asked", plugin("var<workgroup> tile: array<u32, 256>;", render, "return tile[0];"), "with no group"),
+        ("a barrier asked", plugin("fn wait() { workgroupBarrier(); }", "wait();", "wait();\nreturn 0u;"), "with no group"),
         ("an anicel_ name", plugin("fn anicel_mine() -> u32 { return 1u; }", render, reach), "names are the host's"),
         ("the host's spend", plugin("", "let paid = anicel_host_spend(1u);", reach), "`anicel_host_spend` is the host's"),
         ("the host's fuel", plugin("", "anicel_host_fuel = 99u;", reach), "`anicel_host_fuel` is the host's"),
         ("the host's output", plugin("", "anicel_host_output[0] = 1u;", reach), "`anicel_host_output` is the host's"),
-        ("an override", plugin("override strength: u32 = 1u;", render, reach), "override"),
-        ("a big workgroup", plugin("", render, reach).replace("(16, 16)", "(32, 32)"), "at most 256"),
+        ("an override that says nothing", plugin("override strength: u32;", render, reach), "says what it is"),
         ("a deep workgroup", plugin("", render, reach).replace("(16, 16)", "(8, 8, 2)"), "one deep"),
         (
             "no invocation",
@@ -668,11 +745,11 @@ fn what_the_check_refuses_and_why() {
             plugin("", render, "return 0;").replace("fn anicel_reach() -> u32", "fn anicel_reach() -> i32"),
             "answers its reach",
         ),
-        ("a float the parser folds", plugin("", "let x = countOneBits(u32(sqrt(4.0)));", reach), "no float"),
-        ("a float builtin on an integer", plugin("", "let x = u32(sqrt(4));", reach), "`sqrt`"),
-        ("a float builtin past a comment", plugin("", "let x = u32(sqrt /* ( */ (4));", reach), "`sqrt`"),
-        ("an exponent", plugin("", "let x = u32(1e3);", reach), "no float"),
-        ("a matrix", plugin("const m = mat2x2(1, 0, 0, 1);", render, reach), "`mat2x2`"),
+        (
+            "a reach of three sides",
+            plugin("", render, "return vec3<u32>();").replace("fn anicel_reach() -> u32", "fn anicel_reach() -> vec3<u32>"),
+            "answers its reach",
+        ),
     ];
     for (what, source, why) in cases {
         let refused = refusal(&source);
@@ -682,8 +759,138 @@ fn what_the_check_refuses_and_why() {
 
 #[test]
 fn a_refusal_names_the_plugins_line() {
-    let refused = refusal(&plugin("", "let x = 1.5;", "return 0u;"));
-    assert_eq!((refused.line, refused.why.contains("float")), (4, true), "{refused}");
+    let refused = refusal(&plugin("", "anicel_out(0u);", "let x = 1.5;\nreturn 0u;"));
+    assert_eq!((refused.line, refused.why.contains("float")), (7, true), "{refused}");
+    // Of what the reach names, the line that is written on.
+    let refused = refusal(&plugin("var<private> half = 0.5;", "anicel_out(0u);", "return u32(half * 8);"));
+    assert_eq!((refused.line, refused.why.contains("no float in what")), (1, true), "{refused}");
+}
+
+#[test]
+fn a_float_is_told_of_at_each_line_that_makes_one() {
+    // 🗣️-Q15 「그리는 코드에서만 float 를 연다」. The render's body begins
+    // on line 4.
+    let float = |line: u32| (line, "a float");
+    let cases = [
+        ("a literal", "let x = 1.5;", vec![float(4)]),
+        ("a conversion", "let x = u32(f32(at.x));", vec![float(4)]),
+        ("one the parser folds", "let x = countOneBits(u32(sqrt(4.0)));", vec![float(4)]),
+        ("a builtin on an integer", "let x = u32(sqrt(4));", vec![float(4)]),
+        ("a builtin past a comment", "let x = u32(sqrt /* ( */ (4));", vec![float(4)]),
+        ("an exponent", "let x = u32(1e3);", vec![float(4)]),
+        ("a matrix", "let m = mat2x2(1, 0, 0, 1);", vec![float(4)]),
+        ("one times itself", "var m = mat2x2(1, 0, 0, 1);\nlet n = m * m;", vec![float(4), float(5)]),
+        ("a variable of one, read on", "var x = 1.5;\nlet y = x;", vec![float(4)]),
+        ("two lines, one between", "let x = 1.5;\nlet y = 3u;\nlet z = x * 2;", vec![float(4), float(6)]),
+        ("a value of the host's", "let x =\nanicel_float(0, 0);", vec![float(5)]),
+        ("a read between pixels", "let x = pack4xU8(vec4<u32>(anicel_in_between(1, 2)));", vec![float(4)]),
+        ("none", "let x = 15u;", vec![]),
+    ];
+    for (what, body, lines) in cases {
+        assert_eq!(told(&plugin("", body, "return 0u;")), lines, "{what}: {body}");
+    }
+    let folded = plugin("const n = u32(sqrt(4.0));", "anicel_out(n);", "return 0u;");
+    assert_eq!(told(&folded), [float(1)], "a constant's own line");
+}
+
+#[test]
+fn a_reach_beside_floats_is_asked_all_the_same() {
+    // What the render keeps in floats is nothing the reach comes to: the
+    // CPU, which makes none, answers the reach without it.
+    let kernel = opened(&plugin(
+        "const FAR = 7u;\nvar<private> turned: mat2x2<f32>;\nvar<private> half = 0.5;\nvar<workgroup> sums: array<f32, 256>;\n\
+         fn far() -> u32 { return FAR; }\nfn bent(x: f32) -> f32 { return sin(x) * half; }",
+        "turned[0].x = bent(1.0);\nsums[at.x & 15u] = turned[0].x;\nanicel_out(u32(sums[0]) + FAR);",
+        "return far();",
+    ));
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000)), Ok(7));
+    assert!(!kernel.differs().is_empty());
+}
+
+#[test]
+#[should_panic(expected = "each device draws it its own way")]
+fn no_picture_of_the_cpus_is_one_of_floats() {
+    let _ = opened(FLOAT).render(&picture([1, 1], 0, &[0], &[], &[]), &mut [0]);
+}
+
+#[test]
+fn a_reach_may_answer_each_side_its_own() {
+    let source = plugin("", "anicel_out(0u);", "return vec4<u32>(1u, 2u, 3u, u32(anicel_value(0, 0)));")
+        .replace("fn anicel_reach() -> u32", "fn anicel_reach() -> vec4<u32>");
+    assert_eq!(opened(&source).reach(&ask(&[[4, 0, 0, 0]], 1_000)), Ok([1, 2, 3, 4]));
+}
+
+#[test]
+fn an_override_is_what_it_says_it_is() {
+    // The host sets none: each is a constant, in its place — a refusal
+    // names the line it is written on, and `@id`, which a constant has
+    // none of, goes.
+    let kernel = opened(&plugin(
+        "@id(3) /* 한 줄 */ override strength: u32 = 5u;\noverride twice = strength * 2u;\n@id(\n7\n)\noverride wide = 4;",
+        "anicel_out(0u);",
+        "return twice + strength + u32(wide);",
+    ));
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000)), Ok(19));
+    assert_eq!(kernel.differs(), []);
+    assert!(!kernel.source().contains("@id"), "{}", kernel.source().split("// ── ").next().unwrap());
+    let refused = refusal(&plugin("@id(3) override strength: u32 = 5u;\noverride none: u32;", "", "return 0u;"));
+    assert_eq!((refused.line, refused.column), (2, 1), "{refused}");
+    let refused = refusal(&plugin("@id(3) override strength: u32 = 5u;", "", "return nothing;"));
+    assert_eq!(refused.line, 7, "{refused}");
+}
+
+#[test]
+fn a_plugin_that_uses_what_was_opened_needs_the_anicel_that_opened_it() {
+    let shared = "var<workgroup> tile: array<u32, 256>;\nvar<workgroup> count: atomic<u32>;";
+    let render = "anicel_out(0u);";
+    let sides = "return vec4<u32>();";
+    let needing = [
+        ("a float", plugin("", "let x = 1.5;", "return 0u;")),
+        ("an override", plugin("override x = 1;", render, "return 0u;")),
+        ("a reach for each side", plugin("", render, sides).replace("fn anicel_reach() -> u32", "fn anicel_reach() -> vec4<u32>")),
+        ("a big group", plugin("", render, "return 0u;").replace("(16, 16)", "(32, 16)")),
+        ("much shared memory", plugin("var<workgroup> much: array<u32, 4096>;", "much[at.x] = 1u;", "return 0u;")),
+        ("shared memory in a helper", plugin(&format!("{shared}\nfn first() -> u32 {{ return tile[0]; }}"), "anicel_out(first());", "return 0u;")),
+        ("a barrier in a helper", plugin("fn wait() { workgroupBarrier(); }", "wait();", "return 0u;")),
+        ("a subtraction", plugin(shared, "atomicSub(&count, 1u);", "return 0u;")),
+        ("an atomic stored", plugin(shared, "atomicStore(&count, 1u);", "return 0u;")),
+        (
+            "an atomic of the own cell stored",
+            indexed("var<workgroup> marks: array<atomic<u32>, 256>;", "atomicStore(&marks[i], 4u);"),
+        ),
+        ("another's cell", plugin(shared, "tile[0] = 1u;", "return 0u;")),
+        (
+            "more shared memory than every device gives",
+            plugin("var<workgroup> much: array<atomic<u32>, 4200>;", "atomicAdd(&much[0], 1u);", "return 0u;"),
+        ),
+        ("the picture's size", plugin("", "anicel_out(u32(anicel_size().x));", "return 0u;")),
+        ("the picture's size, by a helper", plugin("fn wide() -> i32 { return anicel_size().x; }", render, "return u32(wide());")),
+    ];
+    for (what, source) in needing {
+        assert_eq!(opened(&source).needs(), Anicel(1, 0, 2), "{what}:\n{source}");
+    }
+    let not = plugin(&format!("// 1.5 override\n{shared}"), "atomicAdd(&count, 1u);\nworkgroupBarrier();\nanicel_out(atomicLoad(&count));", "return 0u;");
+    assert_eq!(opened(&not).needs(), Anicel(1, 0, 0));
+}
+
+#[test]
+fn a_plugin_says_what_it_asks_of_a_device() {
+    // 🗣️-Q16 「기기 최대까지 열고 얼마나 쓸지는 만드는 사람이 고른다」.
+    let small = opened(INVERT).asks();
+    assert_eq!(small.past(&EVERY_DEVICE), Vec::<String>::new());
+    // 4089 words round up to 16368 bytes, 1 to 16, and the host's own to 16.
+    let shared = "var<workgroup> much: array<u32, 4089>;\nvar<workgroup> count: atomic<u32>;";
+    let large = opened(&plugin(shared, "much[at.x] = 1u;\natomicAdd(&count, 1u);", "return 0u;").replace("(16, 16)", "(512, 2)"));
+    assert_eq!(large.asks(), Asks { invocations: 1024, across: 512, down: 2, shared_bytes: 16400 });
+    assert_eq!(
+        large.asks().past(&EVERY_DEVICE),
+        [
+            "1024 invocations a group, of 256",
+            "512 invocations across a group, of 256",
+            "16400 bytes of a group's shared memory, of 16384",
+        ]
+    );
+    assert_eq!(large.asks().past(&large.asks()), Vec::<String>::new(), "a device that gives just that much");
 }
 
 #[test]
@@ -693,7 +900,7 @@ fn a_float_in_a_comment_and_a_hex_integer_open() {
         "anicel_out(0xffu); /* 0x1p4 */",
         "return u32(0x1e) + 1u; // 3.5",
     ));
-    assert_eq!(kernel.reach(&ask(&[], 1_000)), Ok(31));
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000)), Ok(31));
 }
 
 #[test]
@@ -705,7 +912,7 @@ fn a_float_builtins_name_on_a_value_or_an_own_function_opens() {
         "anicel_out(0u);",
         "let round = 2u;\nreturn round + length(vec2<i32>(-3, 4));",
     ));
-    assert_eq!(kernel.reach(&ask(&[], 1_000)), Ok(9));
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000)), Ok(9));
 }
 
 #[test]
@@ -855,6 +1062,14 @@ fn a_barrier_under_a_uniform_load_opens() {
 }
 
 #[test]
+fn a_barriers_loop_is_told_how_often_to_turn_by_what_the_whole_group_reads() {
+    for times in ["anicel_frame()", "anicel_time()", "anicel_rate()", "anicel_scale()", "anicel_size().x", "anicel_value(0, 0)"] {
+        opened(&plugin("", &format!("for (var k = 0; k < {times}; k++) {{ workgroupBarrier(); }}"), "return 0u;"));
+    }
+    opened(&plugin("", "for (var k = 0.0; k < anicel_float(0, 0); k += 1.0) { workgroupBarrier(); }", "return 0u;"));
+}
+
+#[test]
 fn an_own_cell_by_any_mix_of_the_invocations_numbers_opens() {
     // Q9 asks that the index be the invocation's own number alone; how its
     // levels mix the whole index and the axes is the plugin's.
@@ -867,47 +1082,81 @@ fn an_own_cell_by_any_mix_of_the_invocations_numbers_opens() {
     }
 }
 
+/// Why two of a group's may answer otherwise on another device, as
+/// [`told`] says it.
+const ORDER: &str = "an atomic that swaps";
+const ONE_CELL: &str = "shared memory written past";
+const UNPARTED: &str = "shared memory written and read";
+
 #[test]
-fn what_the_group_check_refuses_and_why() {
+fn what_a_group_may_do_two_ways_is_told_of_at_its_line() {
+    // 🗣️-Q14 「권고대로 — 네 묶음 그대로」: opened, each with the line that
+    // makes it so. The shared memory is line 1, the render's body begins on
+    // line 4.
     let tile = "var<workgroup> tile: array<u32, 256>;";
     let count = "var<workgroup> count: atomic<u32>;";
-    let cases: [(&str, String, &str); 28] = [
+    let cases = [
         (
             "an in-place tree sum (Q10)",
             indexed(tile, "tile[i] = 1u;\nworkgroupBarrier();\ntile[i] = tile[i] + tile[min(i + 1u, 255u)];"),
-            "not both",
+            vec![(6, UNPARTED)],
         ),
-        ("an exchange (b)", indexed(count, "atomicExchange(&count, 1u);"), "an add, a min or a max"),
-        ("an atomic's answer read (b)", indexed(count, "anicel_out(atomicAdd(&count, 1u));"), "is not read"),
-        ("an atomic stored (b)", indexed(count, "atomicStore(&count, 1u);"), "alone (Q6"),
+        ("an exchange (b)", indexed(count, "atomicExchange(&count, 1u);"), vec![(4, ORDER)]),
+        ("a compare and exchange (b)", indexed(count, "atomicCompareExchangeWeak(&count, 1u, 2u);"), vec![(4, ORDER)]),
+        ("an atomic's answer read (b)", indexed(count, "anicel_out(atomicAdd(&count, 1u));"), vec![(4, ORDER)]),
+        ("an atomic stored by all (b)", indexed(count, "atomicStore(&count, i);"), vec![(4, ONE_CELL)]),
         (
             "an atomic read before a barrier (Q8)",
             indexed(count, "atomicAdd(&count, 1u);\nanicel_out(atomicLoad(&count));"),
-            "only after a barrier has followed its last write",
+            vec![(5, UNPARTED)],
         ),
         (
-            "an atomic written once read (Q8)",
+            "an atomic written beside its read (Q8)",
             indexed(count, "atomicAdd(&count, 1u);\nworkgroupBarrier();\nanicel_out(atomicLoad(&count));\natomicAdd(&count, 1u);"),
-            "not written again",
+            vec![(7, UNPARTED)],
         ),
-        ("another's cell written (Q9)", indexed(tile, "tile[255u - i] = 1u;"), "own cell"),
-        ("a cell chosen by data (Q9)", indexed(tile, "tile[anicel_in(0, 0) & 255u] = 1u;"), "own cell"),
-        ("too few cells for the group", indexed("var<workgroup> tile: array<u32, 16>;", "tile[i] = 1u;"), "own cell"),
+        (
+            "an atomic added to and taken the most of",
+            indexed(count, "atomicAdd(&count, 1u);\natomicMax(&count, 5u);"),
+            vec![(5, UNPARTED)],
+        ),
+        (
+            "an atomic written two ways, each by some",
+            indexed(count, "if (i == 0u) { atomicAdd(&count, 1u); } else { atomicOr(&count, 5u); }"),
+            vec![(4, UNPARTED)],
+        ),
+        (
+            "an atomic stored by one, added to by another",
+            indexed("var<workgroup> marks: array<atomic<u32>, 256>;", "atomicStore(&marks[i], 4u);\natomicAdd(&marks[255u - i], 1u);"),
+            vec![(5, UNPARTED)],
+        ),
+        (
+            "a neighbour's read by some, written by the others",
+            indexed(tile, "if (i < 128u) {\nanicel_out(tile[i + 128u]);\n} else {\ntile[i] = 5u;\n}"),
+            vec![(4, UNPARTED)],
+        ),
+        ("another's cell written (Q9)", indexed(tile, "tile[255u - i] = 1u;"), vec![(4, ONE_CELL)]),
+        ("a cell chosen by data (Q9)", indexed(tile, "tile[anicel_in(0, 0) & 255u] = 1u;"), vec![(4, ONE_CELL)]),
+        ("too few cells for the group", indexed("var<workgroup> tile: array<u32, 16>;", "tile[i] = 1u;"), vec![(4, ONE_CELL)]),
         (
             "too few cells for an axis",
             by_axes("var<workgroup> tile: array<array<u32, 16>, 8>;", "tile[lid.y][lid.x] = 1u;"),
-            "own cell",
+            vec![(4, ONE_CELL)],
         ),
-        ("an axis the group spans left out", by_axes("var<workgroup> tile: array<u32, 16>;", "tile[lid.x] = 1u;"), "own cell"),
+        (
+            "an axis the group spans left out",
+            by_axes("var<workgroup> tile: array<u32, 16>;", "tile[lid.x] = 1u;"),
+            vec![(4, ONE_CELL)],
+        ),
         (
             "a neighbour read before the barrier",
             indexed(tile, "tile[i] = 1u;\nanicel_out(tile[min(i + 1u, 255u)]);"),
-            "only after a barrier has followed the writes",
+            vec![(5, UNPARTED)],
         ),
         (
             "a write a break carries out, read past (Q9, Q10)",
             indexed(tile, "loop {\ntile[i] = 1u;\nif (anicel_frame() == 0) { break; }\nworkgroupBarrier();\n}\nanicel_out(tile[min(i + 1u, 255u)]);"),
-            "only after a barrier has followed the writes",
+            vec![(9, UNPARTED)],
         ),
         (
             "a write a continue carries round (Q9, Q10)",
@@ -916,7 +1165,7 @@ fn what_the_group_check_refuses_and_why() {
                 "for (var k = 0u; k < 4u; k++) {\nlet other = tile[min(i + 1u, 255u)];\nworkgroupBarrier();\n\
                  tile[i] = other + k;\nif (k == 2u) { continue; }\nworkgroupBarrier();\n}",
             ),
-            "only after a barrier has followed the writes",
+            vec![(5, UNPARTED)],
         ),
         (
             "a write a switch's break carries out (Q9, Q10)",
@@ -925,7 +1174,7 @@ fn what_the_group_check_refuses_and_why() {
                 "switch (anicel_frame()) {\ncase 0: {\ntile[i] = 1u;\nif (anicel_time() == 0) { break; }\n\
                  workgroupBarrier();\n}\ndefault: {}\n}\nanicel_out(tile[min(i + 1u, 255u)]);",
             ),
-            "only after a barrier has followed the writes",
+            vec![(12, UNPARTED)],
         ),
         (
             "a write a continue in a switch carries round (Q9, Q10)",
@@ -934,7 +1183,168 @@ fn what_the_group_check_refuses_and_why() {
                 "for (var k = 0u; k < 4u; k++) {\nlet other = tile[min(i + 1u, 255u)];\nworkgroupBarrier();\n\
                  tile[i] = other + k;\nswitch (k) {\ncase 2u: { continue; }\ndefault: {}\n}\nworkgroupBarrier();\n}",
             ),
-            "only after a barrier has followed the writes",
+            vec![(5, UNPARTED)],
+        ),
+        (
+            "a helper's store into another's cell",
+            indexed(&format!("{tile} fn put(at: u32) {{ tile[at] = 1u; }}"), "put(i + 1u);"),
+            vec![(1, ONE_CELL)],
+        ),
+        (
+            "a write a helper leaves unparted, by a return too",
+            indexed(
+                &format!("{tile} fn put(at: u32) {{ tile[at] = 1u; if (anicel_frame() == 0) {{ return; }} workgroupBarrier(); }}"),
+                "put(i);\nanicel_out(tile[min(i + 1u, 255u)]);",
+            ),
+            vec![(5, UNPARTED)],
+        ),
+        (
+            "a helper called twice, once past a write",
+            indexed(
+                &format!("{tile} fn next(at: u32) -> u32 {{ return tile[min(at + 1u, 255u)]; }}"),
+                "anicel_out(next(i));\nworkgroupBarrier();\ntile[i] = 1u;\nanicel_out(next(i));",
+            ),
+            vec![(1, UNPARTED)],
+        ),
+        (
+            "a helper called twice, once with a cell not the own",
+            indexed(&format!("{tile} fn put(at: u32) {{ tile[at] = 1u; }}"), "put(i);\nput(0u);"),
+            vec![(1, ONE_CELL)],
+        ),
+    ];
+    for (what, source, lines) in cases {
+        assert_eq!(told(&source), lines, "{what}:\n{source}");
+    }
+}
+
+#[test]
+fn any_two_kinds_of_atomics_on_one_word_are_told_of() {
+    let kinds = ["Add", "Min", "Max", "And", "Or", "Xor"];
+    for (at, one) in kinds.iter().enumerate() {
+        for other in &kinds[at + 1..] {
+            let source = indexed(
+                "var<workgroup> count: atomic<u32>;",
+                &format!("atomic{one}(&count, i);\natomic{other}(&count, i);"),
+            );
+            assert_eq!(told(&source), [(5, UNPARTED)], "{one} and {other}");
+        }
+    }
+}
+
+#[test]
+fn what_a_group_does_one_way_is_told_of_nowhere() {
+    let tile = "var<workgroup> tile: array<u32, 256>;";
+    let count = "var<workgroup> count: atomic<u32>;";
+    let put = "fn put(at: u32, what: u32) { tile[at] = what; }\nfn wait() { workgroupBarrier(); }";
+    let cases = [
+        ("a subtraction beside an add", indexed(count, "atomicAdd(&count, i);\natomicSub(&count, 1u);")),
+        ("bits taken out", indexed(count, "atomicAnd(&count, i);\nworkgroupBarrier();\nanicel_out(atomicLoad(&count));")),
+        ("bits turned", indexed(count, "atomicXor(&count, i);\natomicXor(&count, 3u);")),
+        (
+            "an atomic written again a barrier past its read",
+            indexed(count, "atomicAdd(&count, 1u);\nworkgroupBarrier();\nanicel_out(atomicLoad(&count));\nworkgroupBarrier();\natomicMax(&count, 9u);"),
+        ),
+        ("an atomic of the own cell stored", indexed("var<workgroup> marks: array<atomic<u32>, 256>;", "atomicStore(&marks[i], 4u);")),
+        ("the own cell by a helper", indexed(&format!("{tile}\n{put}"), "put(i, 1u);\nwait();\nanicel_out(tile[min(i + 1u, 255u)]);")),
+        (
+            "the own cell by its axes, through a helper",
+            by_axes(
+                "var<workgroup> grid: array<array<u32, 16>, 16>;\nfn put(own: vec3<u32>) { grid[own.y][own.x] = 1u; }",
+                "put(lid);",
+            ),
+        ),
+    ];
+    for (what, source) in cases {
+        assert_eq!(told(&source), [], "{what}:\n{source}");
+    }
+}
+
+#[test]
+fn a_groups_atomic_comes_to_what_its_name_says() {
+    // Each of the group's 256 brings its own number.
+    let brought = |i: u32| (i * 7 + 3) & 0x3ff;
+    let folded = |first: u32, by: fn(u32, u32) -> u32| (0..256).map(brought).fold(first, by);
+    for (atomic, first, all) in [
+        ("atomicAdd", 0, folded(0, |a, b| a + b)),
+        ("atomicSub", 1 << 20, folded(1 << 20, |a, b| a - b)),
+        ("atomicMax", 0, folded(0, u32::max)),
+        ("atomicMin", 900, folded(900, u32::min)),
+        ("atomicOr", 0, folded(0, |a, b| a | b)),
+        ("atomicAnd", 0xffff, folded(0xffff, |a, b| a & b)),
+        ("atomicXor", 5, folded(5, |a, b| a ^ b)),
+    ] {
+        let kernel = opened(&indexed(
+            "var<workgroup> count: atomic<u32>;",
+            &format!(
+                "atomicMax(&count, {first}u);\nworkgroupBarrier();\n{atomic}(&count, (i * 7u + 3u) & 0x3ffu);\n\
+                 workgroupBarrier();\nanicel_out(atomicLoad(&count));"
+            ),
+        ));
+        let mut output = vec![0u32; 256];
+        kernel.render(&picture([16, 16], 0, &[0; 256], &[], &[]), &mut output).expect("not cut");
+        assert_eq!(output, vec![all; 256], "{atomic}");
+    }
+}
+
+#[test]
+fn a_helper_shares_its_group_as_the_render_does() {
+    // Two rounds of a sum over neighbours, each half of a round a helper:
+    // the device's law, and the CPU's run, follow the calls.
+    let kernel = opened(&indexed(
+        "var<workgroup> tile: array<u32, 256>;\nvar<workgroup> least: atomic<i32>;\n\
+         fn put(at: u32, what: u32) { tile[at] = what; workgroupBarrier(); }\n\
+         fn beside(at: u32) -> u32 { return tile[at ^ 1u]; }\n\
+         fn rounds(own: u32, times: u32) -> u32 {\n\
+         var sum = own;\nfor (var k = 0u; k < times; k++) { put(own, sum); sum += beside(own); workgroupBarrier(); }\nreturn sum;\n}",
+        "let sum = rounds(i, 3u);\natomicSub(&least, i32(i));\nworkgroupBarrier();\nanicel_out(sum | u32(-atomicLoad(&least)) << 12u);",
+    ));
+    assert_eq!(kernel.differs(), []);
+    assert!(kernel.source().contains("anicel_host_spend_together("), "the helper's loop waits:\n{}", kernel.source());
+    let mut output = vec![0u32; 256];
+    let input = [0u32; 256];
+    let frame = picture([16, 16], 0, &input, &[], &[]);
+    kernel.render(&frame, &mut output).expect("not cut");
+    // Each round a cell takes its neighbour's on: (a, b) → (a + b, a + b),
+    // then doubled each time.
+    let sum = |i: u32| (i + (i ^ 1)) * 4;
+    assert_eq!(output, (0..256).map(|i| sum(i) | (255 * 128) << 12).collect::<Vec<u32>>());
+    let short = Frame { fuel: 1, ..frame };
+    assert_eq!(kernel.render(&short, &mut output), Err(Cut), "cut in the helper, the group with it");
+}
+
+#[test]
+fn helpers_that_each_call_the_next_twice_are_checked_once_each() {
+    // Sixty of them: walked at every call they would never end.
+    let mut helpers = "var<workgroup> tile: array<u32, 256>;\nfn put0(own: u32) { tile[own] = own; workgroupBarrier(); }\n".to_string();
+    for at in 1..60 {
+        helpers.push_str(&format!("fn put{at}(own: u32) {{ put{}(own); put{}(own); }}\n", at - 1, at - 1));
+    }
+    assert_eq!(opened(&indexed(&helpers, "put59(i);")).differs(), []);
+}
+
+#[test]
+fn what_the_group_check_refuses_and_why() {
+    let tile = "var<workgroup> tile: array<u32, 256>;";
+    let cases: [(&str, String, &str); 13] = [
+        (
+            "a barrier in a helper passed by apart (a)",
+            indexed("fn wait() { workgroupBarrier(); }", "if (i == 0u) { wait(); }"),
+            "met by the whole group",
+        ),
+        (
+            "a barrier's loop a helper is told how often to turn (a)",
+            indexed("fn wait(times: u32) { for (var k = 0u; k < times; k++) { workgroupBarrier(); } }", "wait(3u);\nwait(i);"),
+            "left by the whole group at once",
+        ),
+        (
+            "a barrier's loop, its barrier in a helper (a)",
+            indexed("fn wait() { workgroupBarrier(); }", "for (var k = 0u; k < i; k++) { wait(); }"),
+            "left by the whole group at once",
+        ),
+        (
+            "a barrier a helper's return passes by (a)",
+            indexed("fn wait(own: u32) { if (own == 0u) { return; } workgroupBarrier(); }", "wait(i);"),
+            "met by the whole group",
         ),
         (
             "a barrier's loop left apart (a)",
@@ -975,23 +1385,11 @@ fn what_the_group_check_refuses_and_why() {
             "met by the whole group",
         ),
         (
-            "shared memory in a helper",
-            plugin(&format!("{tile}\nfn put() {{ tile[0] = 1u; }}"), "put();", "return 0u;"),
-            "anicel_render's own",
-        ),
-        (
             "shared memory handed to a helper (naga refuses the pointer)",
             plugin(&format!("{tile}\nfn put(p: ptr<workgroup, array<u32, 256>>) {{ (*p)[0] = 1u; }}"), "put(&tile);", "return 0u;"),
             "'put' is invalid",
         ),
         ("a storage barrier", plugin("", "storageBarrier();", "return 0u;"), "the one barrier"),
-        ("too much shared memory", indexed("var<workgroup> big: array<u32, 4096>;", "big[i] = 1u;"), "at most 16368 bytes"),
-        (
-            // 16356 and 4 bytes fit only unrounded: each rounds up to 16.
-            "shared memory rounded up a variable",
-            indexed("var<workgroup> big: array<u32, 4089>;\nvar<workgroup> count: atomic<u32>;", "atomicAdd(&count, 1u);"),
-            "at most 16368 bytes",
-        ),
     ];
     for (what, source, why) in cases {
         let refused = refusal(&source);
@@ -1079,7 +1477,7 @@ fn a_plugin_opened_uncut_gives_the_device_no_charge_and_the_cpu_its_count() {
     assert!(!kernel.cut());
     assert!(opened(ENDLESS).cut());
     assert_eq!(kernel.loops(), opened(ENDLESS).loops());
-    assert_eq!(kernel.reach(&ask(&[], 1_000)), Err(Cut), "the CPU's module is counted");
+    assert_eq!(reach_of(&kernel, &ask(&[], 1_000)), Err(Cut), "the CPU's module is counted");
 }
 
 /// The names in `folder` (under this crate's), each with `ending` cut off
@@ -1257,7 +1655,7 @@ fn iris_reads_its_center_and_radius_in_canvas_pixels() {
     let at = |x: usize, y: usize| output[y * 17 + x] == RED;
     assert!(at(8, 8) && at(4, 4) && at(12, 12), "twice the canvas's at twice its scale: (8, 8), 4 each way");
     assert!(!at(3, 8) && !at(13, 8) && !at(8, 13));
-    assert_eq!(kernel.reach(&run_at([0, 0], [17, 17], 0, 2 << 16, &input, &[], &values)), Ok(0));
+    assert_eq!(reach_of(&kernel, &run_at([0, 0], [17, 17], 0, 2 << 16, &input, &[], &values)), Ok(0));
 }
 
 /// Iris's own sine — its `sine` and `cosine`, cut from the example — each
@@ -1352,8 +1750,8 @@ fn the_shared_blur_draws_what_the_box_blur_draws_wherever_its_groups_fall() {
     ];
     for (origin, size, radius, scale) in runs {
         let values = [[radius << 16, 0, 0, 0]];
-        let reach = blur.reach(&run_at(origin, size, 0, scale, &[], &[], &values)).expect("not cut") as i32;
-        assert_eq!(shared.reach(&run_at(origin, size, 0, scale, &[], &[], &values)), Ok(reach as u32));
+        let reach = reach_of(&blur, &run_at(origin, size, 0, scale, &[], &[], &values)).expect("not cut") as i32;
+        assert_eq!(reach_of(&shared, &run_at(origin, size, 0, scale, &[], &[], &values)), Ok(reach as u32));
         let (width, height) = (size[0] + 2 * reach, size[1] + 2 * reach);
         let input: Vec<u32> = (0..width * height)
             .map(|i| pixel((i * 37 % 256) as u32, (i * 11 % 256) as u32, (i * 5 % 256) as u32, (i * 23 % 256) as u32))

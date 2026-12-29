@@ -2,7 +2,7 @@
 //! 끊는다」 · Q19 「화소 하나의 몫」): the top of every loop of the plugin's
 //! spends what one turn costs from the invocation's share, and breaks when
 //! the share cannot pay — `anicel_host_spend` in the prelude. A loop of the
-//! render that waits at a barrier is charged with
+//! group's that waits at a barrier is charged with
 //! `anicel_host_spend_together` instead: each invocation pays from its own
 //! share, and the group breaks when any of it could not (Q6 ⓐ), so none is
 //! left waiting at a barrier the others no longer reach.
@@ -36,37 +36,43 @@
 //!   `(x ^ v[0]) | …` (kernels/plugin's parity test, 2026-11-08).
 //! The CPU's run reads the prelude's as it reads the plugin's own code.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
+use naga::valid::{FunctionInfo, ModuleInfo};
 use naga::{
-    BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, Function, Handle, MathFunction, Module, Statement,
+    BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, Function, Handle, MathFunction, Module, ScalarKind,
+    Statement,
 };
 
-use crate::{Loop, RENDER, scan};
+use crate::{Loop, RENDER, scan, walk::Comes};
 
 /// The plugin's source with its charges — where `charged`; none in a
 /// plugin opened not to be cut (🗣️-Q18) —, its builtins over four bytes
-/// in a word called through the prelude, its shifts' amounts held under 32, and
-/// `anicel_host_enter` first in its render; and its loops, in the order
-/// they are written.
-pub(crate) fn count(module: &Module, plugin: &str, charged: bool) -> (String, Vec<Loop>) {
+/// in a word called through the prelude, its shifts' amounts held under 32,
+/// the products it shifts down kept whole, and `anicel_host_enter` first in
+/// its render; and its loops, in the order they are written.
+pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: bool) -> (String, Vec<Loop>) {
     let mut sizes = Sizes::of(module);
+    let waiting = Comes::to(module, crate::group::waits);
     let words = scan::words(plugin);
     let mut spends = Vec::new();
     let mut inserts = Vec::new();
     let mut edits = Vec::new();
     for (handle, function) in module.functions.iter() {
         if crate::check::is_plugins(module.functions.get_span(handle), plugin) {
-            sizes.charge(&function.body, plugin, false, &mut spends);
+            sizes.charge(&function.body, plugin, &waiting, &mut spends);
             byte_words(function, &mut inserts);
             masked_shifts(function, &words, &mut edits);
+            whole_products(module, function, &info[handle], &mut edits);
         }
     }
-    let render = module.entry_points.iter().find(|entry| entry.name == RENDER).expect("the check found it");
-    sizes.charge(&render.function.body, plugin, true, &mut spends);
+    let at = module.entry_points.iter().position(|entry| entry.name == RENDER).expect("the check found it");
+    let render = &module.entry_points[at];
+    sizes.charge(&render.function.body, plugin, &waiting, &mut spends);
     byte_words(&render.function, &mut inserts);
     masked_shifts(&render.function, &words, &mut edits);
+    whole_products(module, &render.function, info.get_entry_point(at), &mut edits);
     let (renamed, taken) = chunked_ids(render, plugin);
     edits.extend(renamed);
     let enter = format!(" anicel_host_enter({});", invocation_name(&render.function));
@@ -95,23 +101,9 @@ pub(crate) fn straight(module: &Module, render: &Function) -> u64 {
     Sizes::of(module).size(&render.body)
 }
 
-/// Whether `render` comes to a loop, one of its own or of what it calls. A
-/// function stands after every one it calls (naga's validator refuses a
-/// call forward), so each is read once, however often it is called.
+/// Whether `render` comes to a loop, one of its own or of what it calls.
 pub(crate) fn loops(module: &Module, render: &Function) -> bool {
-    let mut looping: Vec<bool> = Vec::with_capacity(module.functions.len());
-    let comes_to_one = |block: &Block, looping: &[bool]| {
-        crate::walk::holds(block, &|statement| match statement {
-            Statement::Loop { .. } => true,
-            Statement::Call { function, .. } => looping[function.index()],
-            _ => false,
-        })
-    };
-    for (_, function) in module.functions.iter() {
-        let looped = comes_to_one(&function.body, &looping);
-        looping.push(looped);
-    }
-    comes_to_one(&render.body, &looping)
+    Comes::to(module, |statement| matches!(statement, Statement::Loop { .. })).in_block(&render.body)
 }
 
 /// The render's ids as one dispatch of the whole run would hand them, in a
@@ -181,6 +173,55 @@ fn masked_shifts(function: &Function, words: &[(usize, &str)], edits: &mut Vec<(
             edits.push((amount.start, (1, usize::MAX - amount.end), "((".to_string()));
             edits.push((amount.end, (0, usize::MAX - amount.start), ") % 32u)".to_string()));
         }
+    }
+}
+
+/// Each product by a number that `function` shifts down, with the host's
+/// spare word — a zero no compiler knows — added where it is written.
+/// 🔧A Galaxy Tab S9's Adreno 740 shifts the number and not the product:
+/// `(5 * x) >> 1u` came out there as twice x (📏gpu_engine's
+/// no_product_shifted_down.rs, 2026-12-29). A sum it reads right, so the
+/// app keeps its own shaders from writing one and adds a zero to a
+/// plugin's, which is told of nothing: it draws alike everywhere.
+fn whole_products(
+    module: &Module,
+    function: &Function,
+    info: &FunctionInfo,
+    edits: &mut Vec<(usize, (u8, usize), String)>,
+) {
+    let mut kept = HashSet::new();
+    for (_, expression) in function.expressions.iter() {
+        let Expression::Binary { op: BinaryOperator::ShiftRight, left, .. } = *expression else { continue };
+        let product = under_casts(function, left);
+        let Some(end) = function.expressions.get_span(product).to_range().map(|written| written.end) else { continue };
+        if by_a_number(function, product) && kept.insert(product) {
+            let zero = match info[product].ty.inner_with(&module.types).scalar_kind() {
+                Some(ScalarKind::Sint) => " + i32(anicel_host_frame.spare)",
+                _ => " + anicel_host_frame.spare",
+            };
+            edits.push((end, (0, 0), zero.to_string()));
+        }
+    }
+}
+
+/// What `value` is a cast of, however many times over.
+fn under_casts(function: &Function, value: Handle<Expression>) -> Handle<Expression> {
+    match function.expressions[value] {
+        Expression::As { expr, .. } => under_casts(function, expr),
+        _ => value,
+    }
+}
+
+/// Whether `value` is a product, a number the text says among what it
+/// multiplies.
+fn by_a_number(function: &Function, value: Handle<Expression>) -> bool {
+    let is_number = |factor: Handle<Expression>| match function.expressions[under_casts(function, factor)] {
+        Expression::Literal(_) | Expression::Constant(_) | Expression::Splat { .. } | Expression::Compose { .. } => true,
+        _ => by_a_number(function, factor),
+    };
+    match function.expressions[value] {
+        Expression::Binary { op: BinaryOperator::Multiply, left, right } => is_number(left) || is_number(right),
+        _ => false,
     }
 }
 
@@ -260,29 +301,29 @@ impl<'m> Sizes<'m> {
     }
 
     /// Records a charge at the top of every loop in `block`, nested ones
-    /// included.
-    fn charge(&mut self, block: &Block, plugin: &str, render: bool, charges: &mut Vec<(usize, String)>) {
+    /// included: the group's together where the loop comes to a barrier.
+    fn charge(&mut self, block: &Block, plugin: &str, waiting: &Comes, charges: &mut Vec<(usize, String)>) {
         for (statement, span) in block.span_iter() {
             match statement {
                 Statement::Loop { body, continuing, break_if } => {
                     let turn = (self.size(body) + self.size(continuing) + u64::from(break_if.is_some())).max(1);
                     let start = span.to_range().expect("a loop the parser read has a place").start;
                     let open = scan::body_open(plugin, start).expect("a loop has a body");
-                    let together = render && (crate::group::holds_barrier(body) || crate::group::holds_barrier(continuing));
+                    let together = waiting.in_block(body) || waiting.in_block(continuing);
                     let spend = if together { "anicel_host_spend_together" } else { "anicel_host_spend" };
                     charges.push((open, format!(" if {spend}({turn}u) {{ break; }}")));
                     self.turns.push((open, turn));
-                    self.charge(body, plugin, render, charges);
-                    self.charge(continuing, plugin, render, charges);
+                    self.charge(body, plugin, waiting, charges);
+                    self.charge(continuing, plugin, waiting, charges);
                 }
-                Statement::Block(inner) => self.charge(inner, plugin, render, charges),
+                Statement::Block(inner) => self.charge(inner, plugin, waiting, charges),
                 Statement::If { accept, reject, .. } => {
-                    self.charge(accept, plugin, render, charges);
-                    self.charge(reject, plugin, render, charges);
+                    self.charge(accept, plugin, waiting, charges);
+                    self.charge(reject, plugin, waiting, charges);
                 }
                 Statement::Switch { cases, .. } => {
                     for case in cases {
-                        self.charge(&case.body, plugin, render, charges);
+                        self.charge(&case.body, plugin, waiting, charges);
                     }
                 }
                 _ => {}

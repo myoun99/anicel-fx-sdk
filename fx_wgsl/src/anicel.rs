@@ -20,20 +20,31 @@ use crate::SPENDS;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Anicel(pub u32, pub u32, pub u32);
 
-/// The first that reads spec 2.
-const FIRST: Anicel = Anicel(1, 0, 0);
+/// The first that reads what the check opened (check.rs
+/// [`crate::check::Found::opened`]): floats, shared memory as the maker
+/// writes it and in what the render calls, each atomic, overrides, a reach
+/// for each side, and a group past what every device gives.
+pub(crate) const OPENED: Anicel = Anicel(1, 0, 2);
 
-/// What a later one first read: the functions of its own a plugin may have.
-/// A function of the host's it may call is the first of its kind to come
-/// here — [`needed`] is to ask for calls then.
-pub(crate) const SINCE: [(&str, Anicel); 1] = [(SPENDS, Anicel(1, 0, 1))];
+/// What a later one first read: the functions of its own a plugin may have,
+/// and the host's it may call.
+pub(crate) const SINCE: [(&str, Anicel); 5] = [
+    (SPENDS, Anicel(1, 0, 1)),
+    ("anicel_float", OPENED),
+    ("anicel_in_between", OPENED),
+    ("anicel_row_between", OPENED),
+    ("anicel_size", OPENED),
+];
 
 /// The first Anicel that reads a plugin with the functions it `has`.
 pub(crate) fn needed(has: impl Fn(&str) -> bool) -> Anicel {
-    SINCE.iter().filter(|(name, _)| has(name)).map(|&(_, since)| since).fold(FIRST, Anicel::max)
+    SINCE.iter().filter(|(name, _)| has(name)).map(|&(_, since)| since).fold(Anicel::FIRST, Anicel::max)
 }
 
 impl Anicel {
+    /// The first that reads spec 2.
+    pub(crate) const FIRST: Anicel = Anicel(1, 0, 0);
+
     /// The version `text` names — `1.0.1`, as this writes it — or none.
     pub fn named(text: &str) -> Option<Anicel> {
         let mut numbers = text.split('.').map(|number| {
@@ -85,7 +96,7 @@ mod tests {
         let newest = SINCE.iter().map(|&(_, since)| since).max().expect("a row");
         let Anicel(major, minor, patch) = newest;
         for (asked, read) in [
-            (FIRST, true),
+            (Anicel::FIRST, true),
             (newest, true),
             (Anicel(major, minor, patch + 1), false),
             (Anicel(major, minor + 1, 0), false),

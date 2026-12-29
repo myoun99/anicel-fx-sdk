@@ -35,12 +35,45 @@ pub fn check(folder: &Path) -> Result<String, String> {
 
 /// What the command says of a plugin [`check`] passes: ok, the first Anicel
 /// that reads it, and under it each of its loops with what a turn of it
-/// spends — what a maker adds up in `anicel_spends`.
+/// spends — what a maker adds up in `anicel_spends` —, the lines another
+/// device may draw otherwise, a why with every line it holds for, and what
+/// it asks of a device past what every one gives.
+///
+/// 🗣️an-endless-plugin-stalls-the-app-Q14 (유저 2026-11-10): 「기기마다 같게
+/// 할수있는 방법만 확실하면됨. 그걸 안내한다거나?」 — a plugin with no such
+/// line draws the same picture on every device.
 pub fn said(folder: &Path) -> Result<String, String> {
     let (_, kernel) = opened(folder)?;
     let path = folder.join(SOURCE);
-    let turns = kernel.loops().iter().map(|l| format!("\n{}:{}: a turn of this loop spends {}", path.display(), l.line, l.turn));
-    Ok(format!("{}: ok, for Anicel {} and later{}", folder.display(), kernel.needs(), turns.collect::<String>()))
+    let mut said = format!("{}: ok, for Anicel {} and later", folder.display(), kernel.needs());
+    for l in kernel.loops() {
+        said += &format!("\n{}:{}: a turn of this loop spends {}", path.display(), l.line, l.turn);
+    }
+    let mut whys: Vec<&str> = Vec::new();
+    for differs in kernel.differs() {
+        if !whys.contains(&differs.why) {
+            whys.push(differs.why);
+        }
+    }
+    for why in whys {
+        let lines: Vec<u32> = kernel.differs().iter().filter(|differs| differs.why == why).map(|differs| differs.line).collect();
+        said += &format!("\n{}:{}: another device may draw it otherwise — {why}", path.display(), spans(&lines));
+    }
+    for asked in kernel.asks().past(&fx_wgsl::EVERY_DEVICE) {
+        said += &format!("\n{}: a device may give less — {asked}", path.display());
+    }
+    Ok(said)
+}
+
+/// `lines`, which rise, as they are read out: `4, 7-9`.
+fn spans(lines: &[u32]) -> String {
+    let runs = lines.chunk_by(|line, next| line + 1 == *next);
+    let said = runs.map(|run| match *run {
+        [first, .., last] => format!("{first}-{last}"),
+        [only] => only.to_string(),
+        [] => String::new(),
+    });
+    said.collect::<Vec<_>>().join(", ")
 }
 
 /// The plugin's WGSL in `folder` and what it opens as, or what the command

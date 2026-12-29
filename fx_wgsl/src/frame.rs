@@ -46,13 +46,27 @@ pub struct Frame<'a> {
     pub time_q16: i32,
     pub rate_q16: i32,
     pub scale_q16: i32,
+    /// The whole picture's size in output pixels, wherever this run's part
+    /// of it lies.
+    pub size: [i32; 2],
     /// What each invocation may spend (Q19) — at the most: a plugin that
     /// says it spends less is held to that (`Kernel::held`).
     pub fuel: u32,
     pub input: &'a [u32],
     /// The layer planes, each `in_size`, one after another.
     pub rows: &'a [u32],
-    pub values: &'a [[i32; 4]],
+    pub values: &'a [Value],
+}
+
+/// A value of the plugin's, as each of the prelude's functions reads it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Value {
+    /// `anicel_value`'s words.
+    pub words: [i32; 4],
+    /// `anicel_float`'s: a number and an angle as they are, past what the
+    /// words' Q.16 holds too, a point in canvas pixels, a color's channels
+    /// 0 to 1.
+    pub floats: [f32; 4],
 }
 
 /// The run spent its share somewhere and was cut.
@@ -86,11 +100,18 @@ impl<'a> Frame<'a> {
             FRAME => Some(Cow::Owned(self.words())),
             INPUT => Some(Cow::Borrowed(self.input)),
             ROWS => Some(Cow::Borrowed(self.rows)),
-            "anicel_host_values" => Some(Cow::Owned(self.values.iter().flatten().map(|&w| w as u32).collect())),
+            "anicel_host_values" => Some(Cow::Owned(self.both_values())),
             OUTPUT => Some(Cow::Borrowed(output)),
             TOLD => Some(Cow::Owned(vec![0; TOLD_WORDS])),
             _ => None,
         }
+    }
+
+    /// Every value's words, then every value's floats: a plugin of an older
+    /// kit reads the first as it did.
+    fn both_values(&self) -> Vec<u32> {
+        let words = self.values.iter().flat_map(|value| value.words).map(|word| word as u32);
+        words.chain(self.values.iter().flat_map(|value| value.floats).map(f32::to_bits)).collect()
     }
 
     /// The prelude's `AnicelFrame`, member by member, a word each — as its
@@ -126,7 +147,9 @@ impl<'a> Frame<'a> {
             self.rate_q16,
             self.scale_q16,
         ];
-        signed.iter().map(|&w| w as u32).chain([self.fuel, 0, 0, 0]).collect()
+        let size = self.size.map(|side| side as u32);
+        // The word past the fuel is the zero count.rs `whole_products` adds.
+        signed.iter().map(|&w| w as u32).chain([self.fuel, 0, 0, 0]).chain(size).collect()
     }
 }
 

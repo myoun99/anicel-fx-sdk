@@ -22,16 +22,20 @@ struct AnicelFrame {
   rate_q16: i32,
   scale_q16: i32,
   fuel: u32,
+  // Zero, which no compiler can know: count.rs adds it to a product that
+  // is shifted down.
   spare: u32,
   // The first group of the chunk this dispatch runs, across and down: a
   // run is dispatched in chunks (gpu_engine's kernels/plugin), and the
   // render's ids are the whole run's (count.rs adds this to them).
   chunk: vec2<u32>,
+  size: vec2<i32>,
 }
 
 @group(0) @binding(0) var<uniform> anicel_host_frame: AnicelFrame;
 @group(0) @binding(1) var<storage, read> anicel_host_input: array<u32>;
 @group(0) @binding(2) var<storage, read_write> anicel_host_output: array<u32>;
+// The values, then the values again as floats (`anicel_float`).
 @group(0) @binding(3) var<storage, read> anicel_host_values: array<vec4<i32>>;
 @group(0) @binding(4) var<storage, read> anicel_host_rows: array<u32>;
 @group(0) @binding(5) var<storage, read_write> anicel_host_told: AnicelTold;
@@ -195,6 +199,67 @@ fn anicel_value(i: i32, k: i32) -> i32 {
   return anicel_host_values[i][k];
 }
 
+// The input between its pixels: at (x, y), a place counted as `anicel_here`
+// counts it, the four pixels around it mixed by how near each lies and
+// weighed by its alpha — straight, each channel 0 to 1. At a whole place it
+// is that pixel. It reads a pixel past the place, which a reach counts.
+fn anicel_in_between(x: f32, y: f32) -> vec4<f32> {
+  let corner = floor(vec2<f32>(x, y));
+  let at = vec2<i32>(corner);
+  return anicel_host_mixed(
+    vec2<f32>(x, y) - corner,
+    vec4<u32>(
+      anicel_in(at.x, at.y),
+      anicel_in(at.x + 1, at.y),
+      anicel_in(at.x, at.y + 1),
+      anicel_in(at.x + 1, at.y + 1),
+    ),
+  );
+}
+
+// `anicel_row` between its pixels, as `anicel_in_between` reads the input.
+fn anicel_row_between(slot: i32, x: f32, y: f32) -> vec4<f32> {
+  let corner = floor(vec2<f32>(x, y));
+  let at = vec2<i32>(corner);
+  return anicel_host_mixed(
+    vec2<f32>(x, y) - corner,
+    vec4<u32>(
+      anicel_row(slot, at.x, at.y),
+      anicel_row(slot, at.x + 1, at.y),
+      anicel_row(slot, at.x, at.y + 1),
+      anicel_row(slot, at.x + 1, at.y + 1),
+    ),
+  );
+}
+
+// Four pixels — the corner's, the next across, the next down and the one
+// past both — mixed `part` of the way across and down.
+fn anicel_host_mixed(part: vec2<f32>, four: vec4<u32>) -> vec4<f32> {
+  let above = mix(anicel_host_weighed(four.x), anicel_host_weighed(four.y), part.x);
+  let below = mix(anicel_host_weighed(four.z), anicel_host_weighed(four.w), part.x);
+  let mixed = mix(above, below, part.y);
+  if (mixed.w <= 0.0) {
+    return vec4<f32>();
+  }
+  return vec4<f32>(mixed.xyz / mixed.w, mixed.w);
+}
+
+// A pixel's channels, 0 to 1, its color weighed by its alpha.
+fn anicel_host_weighed(rgba: u32) -> vec4<f32> {
+  let straight = vec4<f32>(anicel_host_unpack4xU8(rgba)) / 255.0;
+  return vec4<f32>(straight.xyz * straight.w, straight.w);
+}
+
+// Word `k` (0 to 3) of value `i` as a float: a number or an angle as it is
+// — past what `anicel_value`'s Q.16 holds, ±32768, too —, a point's x and y
+// in canvas pixels, a color's r, g, b and a from 0 to 1; 0 past either.
+fn anicel_float(i: i32, k: i32) -> f32 {
+  if (i < 0 || i >= anicel_host_frame.values || k < 0 || k > 3) {
+    return 0.0;
+  }
+  return bitcast<f32>(anicel_host_values[anicel_host_frame.values + i][k]);
+}
+
 // Writes this invocation's own pixel — the one place `anicel_here` names,
 // so no two invocations write one pixel.
 fn anicel_out(rgba: u32) {
@@ -208,6 +273,12 @@ fn anicel_out(rgba: u32) {
     return;
   }
   anicel_host_output[at] = rgba;
+}
+
+// The whole picture's size in output pixels: its places run from (0, 0),
+// and a run may draw a part of it.
+fn anicel_size() -> vec2<i32> {
+  return anicel_host_frame.size;
 }
 
 // The moment: the frame's number, its time in Q.16 seconds, the frame

@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use fx_wgsl::Frame;
+use fx_wgsl::{Frame, Value};
 
 use crate::{DESCRIPTION, SOURCE, check, needing, pack, said, zip};
 
@@ -28,7 +28,7 @@ fn example(name: &str) -> PathBuf {
 #[test]
 fn every_example_is_checked_clean_and_says_what_it_is() {
     let names: Vec<_> = examples().iter().map(|e| e.file_name().unwrap().to_string_lossy().into_owned()).collect();
-    assert_eq!(names, ["blink", "blur", "invert", "iris", "layer", "shadow", "shared_blur"]);
+    assert_eq!(names, ["blink", "blur", "invert", "iris", "layer", "ripple", "shadow", "shared_blur"]);
     for folder in examples() {
         check(&folder).unwrap_or_else(|why| panic!("{why}"));
         assert!(folder.join(DESCRIPTION).is_file(), "{}", folder.display());
@@ -64,6 +64,35 @@ fn the_command_says_what_a_turn_of_each_loop_spends() {
     assert_eq!(said(&invert).unwrap(), ok, "it has no loop");
 }
 
+#[test]
+fn the_command_says_what_another_device_may_draw_otherwise() {
+    // Ripple is the one example that draws with floats: told of by the runs
+    // of lines that hold them, and of nothing else.
+    for folder in examples() {
+        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+        let otherwise = said(&folder).unwrap().contains("may");
+        assert_eq!(otherwise, name == "ripple", "{name}");
+    }
+    let ripple = said(&example("ripple")).unwrap();
+    let [first, floats] = ripple.lines().collect::<Vec<_>>()[..] else { panic!("two lines:\n{ripple}") };
+    assert!(first.ends_with("ok, for Anicel 1.0.2 and later"), "{first}");
+    assert!(floats.contains("plugin.wgsl:15, 17-21, 23-30: another device may draw it otherwise — a float"), "{floats}");
+}
+
+#[test]
+fn the_command_says_what_a_device_may_give_less_of() {
+    let room = room("large");
+    let source = "var<workgroup> kept: array<u32, 512>;\nfn anicel_reach() -> u32 { return 0u; }\n\
+                  @compute @workgroup_size(32, 16)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) {\n  kept[0] = 1u;\n\n  kept[1] = 1u;\n}\n";
+    std::fs::write(room.join(SOURCE), source).unwrap();
+    let path = room.join(SOURCE);
+    let said = said(&room).unwrap();
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), 3, "{said}");
+    assert!(lines[1].starts_with(&format!("{}:5, 7: another device may", path.display())), "{said}");
+    assert_eq!(lines[2], format!("{}: a device may give less — 512 invocations a group, of 256", path.display()));
+}
+
 /// A packed file's description, as its entry holds it: the last entry's
 /// bytes, stored, up to the directory.
 fn described(packed: &[u8]) -> String {
@@ -77,7 +106,11 @@ fn described(packed: &[u8]) -> String {
 fn a_packed_plugin_says_the_anicel_it_needs_last_in_its_description() {
     for folder in examples() {
         let name = folder.file_name().unwrap().to_string_lossy().into_owned();
-        let needs = if ["blur", "shared_blur"].contains(&&*name) { "1.0.1" } else { "1.0.0" };
+        let needs = match &*name {
+            "ripple" => "1.0.2",
+            "blur" | "shared_blur" => "1.0.1",
+            _ => "1.0.0",
+        };
         let own = std::fs::read_to_string(folder.join(DESCRIPTION)).unwrap();
         let fields = own.trim_end().strip_suffix("\n}").expect("an example ends its object on a line");
         assert_eq!(described(&pack(&folder).unwrap()), format!("{fields},\n  \"anicel\": \"{needs}\"\n}}\n"), "{name}");
@@ -105,9 +138,9 @@ fn a_description_that_is_no_object_is_not_packed() {
 #[test]
 fn a_refusal_is_the_apps_own_at_its_place_in_the_file() {
     let room = room("refused");
-    let source = "fn anicel_reach() -> u32 {\n  return 0u;\n}\n\n@compute @workgroup_size(8, 8)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) {\n  let half = 0.5;\n}\n";
+    let source = "fn anicel_reach() -> u32 {\n  return u32(0.5);\n}\n\n@compute @workgroup_size(8, 8)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) {\n}\n";
     std::fs::write(room.join(SOURCE), source).unwrap();
-    let refusal = fx_wgsl::open(source).err().expect("a float is refused");
+    let refusal = fx_wgsl::open(source).err().expect("a float in the reach is refused");
     assert_ne!(refusal.line, 0, "the check names the place");
     let why = format!("{}:{}:{}: {}", room.join(SOURCE).display(), refusal.line, refusal.column, refusal.why);
     assert_eq!(check(&room), Err(why.clone()));
@@ -164,8 +197,9 @@ fn the_shadow_draws_the_picture_over_its_moved_alpha() {
     let mut input = vec![0u32; 16];
     input[0] = 0xff00_00ff;
     let black = (0.6f64 * 65535.0).round() as i32;
-    let values = [[2 << 16, 0, 0, 0], [1 << 16, 0, 0, 0], [0, 0, 0, black]];
+    let values = [[2 << 16, 0, 0, 0], [1 << 16, 0, 0, 0], [0, 0, 0, black]].map(|words| Value { words, ..Value::default() });
     let frame = |scale_q16: i32| Frame {
+        size: [4, 4],
         out_origin: [0, 0],
         out_size: [4, 4],
         in_origin: [0, 0],
@@ -186,8 +220,8 @@ fn the_shadow_draws_the_picture_over_its_moved_alpha() {
     // 0.6 of 255 is 153: the shadow's alpha where the picture's was 255.
     drawn[4 + 2] = 153 << 24;
     assert_eq!(output, drawn);
-    assert_eq!(kernel.reach(&frame(1 << 16)), Ok(2), "as far as it moves");
-    assert_eq!(kernel.reach(&frame(1 << 15)), Ok(1), "in output pixels: half the canvas's at half its scale");
+    assert_eq!(kernel.reach(&frame(1 << 16)), Ok([2; 4]), "as far as it moves");
+    assert_eq!(kernel.reach(&frame(1 << 15)), Ok([1; 4]), "in output pixels: half the canvas's at half its scale");
 }
 
 /// A folder of this test's own, empty.

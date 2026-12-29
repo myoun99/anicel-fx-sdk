@@ -7,8 +7,9 @@
 //! or native libraries. A plugin is `plugin.wgsl` with
 //! `@compute fn anicel_render(@builtin(global_invocation_id) …)`, one
 //! invocation per output pixel, and `fn anicel_reach() -> u32`, how many
-//! pixels past each edge it reads; it reaches its pictures and values
-//! through the host's prelude (prelude.wgsl) alone.
+//! pixels past each edge it reads — or `-> vec4<u32>`, each edge its own;
+//! it reaches its pictures and values through the host's prelude
+//! (prelude.wgsl) alone.
 //!
 //! 🗣️Q1 · Q19: a plugin that does not end is cut, at the same place on
 //! every device. count.rs puts a charge at the top of every loop — the
@@ -27,21 +28,20 @@
 //! values — a blur of radius 64 spends two hundred times what one of 4
 //! does — and one number for every value is the dearest's.
 //!
-//! The integer law (gpu-int-spec-canvas): no float anywhere — the values
-//! cross as integers once, on the CPU, and from there every device draws
-//! the same picture. The CPU runs the same counted module (run.rs) for the
-//! reach, which the chain's plan needs before anything is dispatched, and
-//! for the reference picture the GPU's is held to.
+//! 🗣️-Q14 · -Q15 · -Q16 (유저 2026-11-10: 「권고대로 — 네 묶음 그대로」,
+//! 「그리는 코드에서만 float 를 연다」, 「기기 최대까지 열고 얼마나 쓸지는
+//! 만드는 사람이 고른다」): what a plugin draws with is its maker's — floats,
+//! a group's shared memory, barriers and atomics as WGSL has them — but for
+//! what would stop the app (group.rs ⓐ). ↩️The integer law held it all till
+//! 2.5.0 (gpu-int-spec-canvas). Where a line may be answered otherwise on
+//! another device, the check says which and why ([`Kernel::differs`]); a
+//! plugin with no such line draws the same picture on every one, and the
+//! CPU's run of it is the reference its GPU's is held to. What the host
+//! asks before it draws is integers still: the chain's plan is made of it,
+//! on the CPU, before anything is dispatched.
 //!
-//! 🗣️Q6 (2026-11-08: 「화소마다 꼴(설계 ①)을 먼저 짓고 바로 다음 레인에서
-//! 공유 메모리 · 동기화 · 원자 연산을 ⓐⓑⓒ 와 함께 연다」): a group's shared
-//! memory, `workgroupBarrier` and atomics are open to `anicel_render`,
-//! under the rules group.rs proves — the group leaves a barrier's loop
-//! together (ⓐ, uniform.rs, and count.rs's group charge), an atomic only
-//! adds, mins or maxes (ⓑ), shared memory starts zeroed (ⓒ), and the
-//! answers to Q8 · Q9 · Q10 make every read see one value on every device.
-//! The CPU's run takes each invocation of a group on its own thread and
-//! meets them at each barrier.
+//! The CPU runs the same counted module as the device (run.rs), each
+//! invocation of a group on its own thread, and meets them at each barrier.
 
 // The checkout this crate is built from, different in each: a build that
 // another checkout left in the shared target folder is built again here,
@@ -66,7 +66,8 @@ mod tests;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 
 pub use anicel::Anicel;
-pub use frame::{Bound, CHUNK_WORD, Cut, FRAME, Frame, INPUT, OUTPUT, ROWS, TOLD, TOLD_WORDS};
+pub use check::{Asks, Differs, EVERY_DEVICE};
+pub use frame::{Bound, CHUNK_WORD, Cut, FRAME, Frame, INPUT, OUTPUT, ROWS, TOLD, TOLD_WORDS, Value};
 
 /// The host's prelude, appended after every plugin's source.
 pub const PRELUDE: &str = include_str!("prelude.wgsl");
@@ -85,10 +86,6 @@ pub const SPENDS: &str = "anicel_spends";
 /// time. The rate and the scale are the cut's and the canvas's, alike at
 /// every frame of it.
 const MOMENT: [&str; 2] = ["anicel_frame", "anicel_time"];
-
-/// The most invocations one workgroup may have (WebGPU's default limit,
-/// the one every device the app runs on gives).
-pub const MOST_INVOCATIONS: u32 = 256;
 
 /// Why a plugin was not opened, and where in its source when a place is
 /// known (1-based; 0 when none is).
@@ -147,12 +144,28 @@ pub struct Kernel {
     /// Whether the plugin has an [`SPENDS`] ([`Kernel::held`]).
     says: bool,
     needs: Anicel,
+    differs: Vec<Differs>,
+    asks: Asks,
     cut: bool,
     moment: bool,
     shares: bool,
 }
 
 impl Kernel {
+    /// The lines a device answers its own way, and why, in the order they
+    /// are written — so another may draw them otherwise. A plugin with none
+    /// draws the same picture on every device.
+    pub fn differs(&self) -> &[Differs] {
+        &self.differs
+    }
+
+    /// What the plugin asks of a device: one that gives less
+    /// ([`Asks::past`]) does not run it, and every one that Anicel opens on
+    /// gives [`EVERY_DEVICE`].
+    pub fn asks(&self) -> Asks {
+        self.asks
+    }
+
     /// The WGSL the device compiles — the plugin with its charges, or with
     /// none where it was opened not to be cut ([`open_uncut`]), then the
     /// prelude.
@@ -245,20 +258,28 @@ pub fn open_uncut(plugin: &str) -> Result<Kernel, Refusal> {
     opened(plugin, false)
 }
 
-fn opened(plugin: &str, cut: bool) -> Result<Kernel, Refusal> {
+fn opened(written: &str, cut: bool) -> Result<Kernel, Refusal> {
+    let plugin = &*scan::overrides_are_constants(written).map_err(|at| {
+        let span = naga::Span::new(at as u32, at as u32 + 1);
+        Refusal::at(written, span, "an `override` says what it is, `= …`: the host sets none")
+    })?;
     let whole = format!("{plugin}\n{PRELUDE}");
     let (module, info) = read(&whole, plugin)?;
-    check::check(&module, &info, plugin)?;
+    let mut found = check::check(&module, &info, plugin)?;
+    if plugin != written {
+        found.opened();
+    }
     let reread = |text: String| {
         let text = format!("{text}\n{PRELUDE}");
         let (module, info) = read(&text, &text)
             .map_err(|refusal| Refusal::nowhere(format!("the host's counting broke the plugin: {refusal}")))?;
         Ok((text, module, info))
     };
-    let (counted, loops) = count::count(&module, plugin, true);
+    let (counted, loops) = count::count(&module, &info, plugin, true);
     let (counted, counted_module, counted_info) = reread(counted)?;
-    let source = if cut { counted } else { reread(count::count(&module, plugin, false).0)?.0 };
+    let source = if cut { counted } else { reread(count::count(&module, &info, plugin, false).0)?.0 };
     let render = &counted_module.entry_points[0].function;
+    let called = |name: &str| calls(&module, plugin, &|called| called == name);
     let has = |name: &str| check::answers(&module, plugin, name).is_some();
     Ok(Kernel {
         source,
@@ -268,27 +289,29 @@ fn opened(plugin: &str, cut: bool) -> Result<Kernel, Refusal> {
         info: counted_info,
         loops,
         says: has(SPENDS),
-        needs: anicel::needed(has),
+        needs: anicel::needed(|name| has(name) || called(name)).max(found.since),
+        differs: found.differs,
+        asks: group::asks(&module, &module.entry_points[0], plugin),
         cut,
-        moment: reads_the_moment(&module),
+        moment: MOMENT.iter().any(|name| called(name)),
         shares: !group::shared_of(&module, plugin).is_empty(),
     })
 }
 
-/// Whether a function of `module` calls for the moment ([`MOMENT`]) — the
-/// one way it is reached: a plugin names none of the host's bindings
-/// (check.rs). A call no invocation comes to counts, and so would one of
-/// the prelude's own: every plugin would read the moment then.
-fn reads_the_moment(module: &naga::Module) -> bool {
+/// Whether a function of the plugin's calls one whose name `is` says yes
+/// to. A call no invocation comes to counts: it is what the plugin says it
+/// reads — the moment ([`MOMENT`]), which is reached no other way, a plugin
+/// naming none of the host's bindings (check.rs) —, and what an Anicel that
+/// has no such function refuses.
+fn calls(module: &naga::Module, plugin: &str, is: &impl Fn(&str) -> bool) -> bool {
     let asks = |statement: &naga::Statement| match statement {
-        naga::Statement::Call { function, .. } => {
-            module.functions[*function].name.as_deref().is_some_and(|name| MOMENT.contains(&name))
-        }
+        naga::Statement::Call { function, .. } => module.functions[*function].name.as_deref().is_some_and(is),
         _ => false,
     };
+    let functions = &module.functions;
+    let own = functions.iter().filter(|(handle, _)| check::is_plugins(functions.get_span(*handle), plugin));
     let entries = module.entry_points.iter().map(|entry| &entry.function);
-    let mut functions = module.functions.iter().map(|(_, function)| function).chain(entries);
-    functions.any(|function| walk::holds(&function.body, &asks))
+    own.map(|(_, function)| function).chain(entries).any(|function| walk::holds(&function.body, &asks))
 }
 
 /// Parses and validates `whole`, placing an error in `plugin` (its first
