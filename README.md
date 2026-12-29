@@ -205,6 +205,63 @@ The kinds are the app's own:
 | `menu` | `choices`: `{"id", "label"}` each; `default`: a choice's place |
 | `layer` | — |
 
+#### How a value is shown
+
+A parameter may also say how it is shown. None of these changes what the
+shader is given.
+
+| Field | What it says |
+| --- | --- |
+| `handle` | The mark it is dragged by on the picture ([below](#marks-on-the-picture)). |
+| `group` | The `id` of the group it stands in. The description names its groups: `"groups": [{"id": "around", "label": "Around it"}]`. |
+| `look` | What it is taken hold of by on its row: `slider`, `value` — its number alone — or `dial`, for an angle. |
+| `when` | When it is read: `{"id": "mode", "is": [1, 2]}` — while the menu or checkbox `mode` says one of these: a choice's place, or 0 and 1. At any other time its row is dim. |
+
+Anicel 1.0.2 reads them; an older one shows the same values without them. A
+word Anicel cannot read is left out, and the window that installs the plugin
+names it — `radius.handle` —, so open your plugin once and see that it names
+none.
+
+#### Marks on the picture
+
+A `point` always has its cross. Any other value has the mark its `handle`
+names:
+
+| Mark | For | What it is |
+| --- | --- | --- |
+| `size` | a number, an angle | A square at the end of a length: a width, a radius. |
+| `ring` | a number, an angle | A diamond past an edge: how softly it ends, how far beyond it something goes. |
+| `arm` | an angle, a number | A disc at the end of a line. An angle turns it, a number is how long it is; one of each makes one arm of both. |
+| `lift` | a number, an angle | A pill at the end of a line: a strength, a height. |
+| `corner` | a number, an angle | A disc carried round: how many corners there are. |
+| `bar` | a number, an angle | A bar: a share of a whole, which has no place of its own. |
+| `swatch` | a color | The color: a press opens the color window. |
+| `pick` | a color | A color of the picture: carried onto it, it takes the color there. |
+
+The name alone — `"handle": "size"` — puts the mark about the plugin's first
+point, or about the middle of the paper where it has none. The second `size`
+lies downward where the first lies to the right, and a `ring` stands past
+every `size`. To say more, write an object:
+
+```json
+{"id": "softness", "kind": "number", "label": "Softness",
+ "default": 40, "min": 0, "max": 500,
+ "handle": {"mark": "ring", "about": "center", "past": ["radius"], "way": 225}}
+```
+
+| Field | What it says |
+| --- | --- |
+| `mark` | The mark. |
+| `about` | What it stands about: the `id` of a point, or of a value with a mark of its own. |
+| `way` | Which way it lies from there, in degrees clockwise from straight up. |
+| `follows` | The `id` of an angle that turns that way on. |
+| `turn` | For an `arm`: the `id` of the angle it carries besides its own value. |
+| `past` | The `id`s of the lengths it stands beyond. |
+| `rest` | How many pixels further out it begins. |
+| `between` | The `id` of a number of corners: it lies halfway between two of them, as the inner corner of a star does. |
+| `per`, `of` | How far one of its value is: `per` pixels, or `per` times the paper's width (`"of": "across"`), its height (`down`), its longer side (`longer`) or its shorter (`shorter`). A percent of the width is `"per": 0.01, "of": "across"`. |
+| `outline` | What is drawn beside it: `none`, `line`, `ellipse`, `box`, `cell` — a box whose corner the point is — or `star`. |
+
 A description Anicel cannot read whole is no plugin — the app makes nothing
 up for it. `anicel-fx` does not read the description: Anicel does, when you
 open the file. `pack` adds one line at its end, the Anicel the plugin needs
@@ -222,7 +279,7 @@ call every host function and read every kind of value.
 | `blur` | Box blur: a counted loop, and a reach and a spend a value sets. |
 | `layer` | Fill from a layer: reading the layer a value names. |
 | `ripple` | Drawing with floats: values as they are, a sine, reading between pixels and the picture's size — and a reach that stays in integers. |
-| `iris` | The other kinds — a point, a menu, an angle and a checkbox — and turning by an angle in integers alone. |
+| `iris` | The other kinds — a point, a menu, an angle and a checkbox —, marks on the picture and a group, and turning by an angle in integers alone. |
 | `blink` | The moment: the frame's number, its time and the frames a second. |
 | `shared_blur` | Shared box blur: a group's memory and its barrier. |
 
@@ -243,5 +300,9 @@ which one is needed instead of opening it: 1.0.1 says `The FX plugin
 "ripple.anifx" needs Anicel 1.0.2 or later.` Anicel 1.0.0 does not read that
 line yet: it refuses the shader, at the first line it does not know. A plugin
 that uses none of what came later runs there too.
+
+What a description says of how its values are shown (`handle`, `group`,
+`look`, `when`) needs no version: Anicel reads it from 1.0.2 on, and an older
+one passes it over.
 
 Spec 1's plugins — WebAssembly modules — are not read.
