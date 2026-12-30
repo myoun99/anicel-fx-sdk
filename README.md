@@ -305,4 +305,8 @@ What a description says of how its values are shown (`handle`, `group`,
 `look`, `when`) needs no version: Anicel reads it from 1.0.2 on, and an older
 one passes it over.
 
+**Not yet**: subgroups (`enable subgroups`, `subgroupAdd` and the rest). No
+Anicel reads them so far; `check` refuses a shader that asks for them, as
+Anicel does.
+
 Spec 1's plugins — WebAssembly modules — are not read.
