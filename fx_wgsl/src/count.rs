@@ -39,13 +39,12 @@
 //!   `(x ^ v[0]) | …` (kernels/plugin's parity test, 2026-11-08).
 //! The CPU's run reads the prelude's as it reads the plugin's own code.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 
-use naga::valid::{FunctionInfo, ModuleInfo};
+use naga::valid::ModuleInfo;
 use naga::{
-    BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, Function, Handle, MathFunction, Module, ScalarKind,
-    Statement,
+    BinaryOperator, Binding, Block, BuiltIn, EntryPoint, Expression, Function, Handle, MathFunction, Module, Statement,
 };
 
 use crate::answer::{Code, Past};
@@ -54,8 +53,8 @@ use crate::{Loop, RENDER, scan, walk::Comes};
 /// The plugin's source with its charges — where `charged`; none in a
 /// plugin opened not to be cut (🗣️-Q18) —, its builtins over four bytes
 /// in a word called through the prelude, its shifts' amounts held under 32,
-/// the products it shifts down kept whole, and `anicel_host_enter` first in
-/// its render; and its loops, in the order they are written.
+/// and `anicel_host_enter` first in its render; and its loops, in the order
+/// they are written.
 pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: bool) -> (String, Vec<Loop>) {
     let mut sizes = Sizes::of(module, info);
     let waiting = Comes::to(module, crate::group::waits);
@@ -69,7 +68,6 @@ pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: b
             sizes.charge(code, &function.body, plugin, &waiting, &mut spends);
             byte_words(function, &mut inserts);
             masked_shifts(function, &words, &mut edits);
-            whole_products(module, function, &info[handle], &mut edits);
         }
     }
     let at = module.entry_points.iter().position(|entry| entry.name == RENDER).expect("the check found it");
@@ -78,7 +76,6 @@ pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: b
     sizes.charge(code, &render.function.body, plugin, &waiting, &mut spends);
     byte_words(&render.function, &mut inserts);
     masked_shifts(&render.function, &words, &mut edits);
-    whole_products(module, &render.function, info.get_entry_point(at), &mut edits);
     let (renamed, taken) = chunked_ids(render, plugin);
     edits.extend(renamed);
     let enter = format!(" anicel_host_enter({});", invocation_name(&render.function));
@@ -181,57 +178,6 @@ fn masked_shifts(function: &Function, words: &[(usize, &str)], edits: &mut Vec<(
             edits.push((amount.start, (1, usize::MAX - amount.end), "((".to_string()));
             edits.push((amount.end, (0, usize::MAX - amount.start), ") % 32u)".to_string()));
         }
-    }
-}
-
-/// Each product by a number that `function` shifts down, with the host's
-/// spare word — a zero no compiler knows — added where it is written.
-/// 🔧A Galaxy Tab S9's Adreno 740 shifts the number and not the product:
-/// `(5 * x) >> 1u` came out there as twice x (📏gpu_engine's
-/// no_product_shifted_down.rs, 2026-12-29). A sum it reads right, so the
-/// app keeps its own shaders from writing one and adds a zero to a
-/// plugin's, which is told of nothing: it draws alike everywhere.
-fn whole_products(
-    module: &Module,
-    function: &Function,
-    info: &FunctionInfo,
-    edits: &mut Vec<(usize, (u8, usize), String)>,
-) {
-    let mut kept = HashSet::new();
-    for (_, expression) in function.expressions.iter() {
-        let Expression::Binary { op: BinaryOperator::ShiftRight, left, .. } = *expression else { continue };
-        let product = under_casts(function, left);
-        let Some(end) = function.expressions.get_span(product).to_range().map(|written| written.end) else { continue };
-        let zero = match info[product].ty.inner_with(&module.types).scalar_kind() {
-            Some(ScalarKind::Sint) => " + i32(anicel_host_frame.spare)",
-            Some(ScalarKind::Uint) => " + anicel_host_frame.spare",
-            // A float's product is made an integer before it is shifted.
-            _ => continue,
-        };
-        if by_a_number(function, product) && kept.insert(product) {
-            edits.push((end, (0, 0), zero.to_string()));
-        }
-    }
-}
-
-/// What `value` is a cast of, however many times over.
-fn under_casts(function: &Function, value: Handle<Expression>) -> Handle<Expression> {
-    match function.expressions[value] {
-        Expression::As { expr, .. } => under_casts(function, expr),
-        _ => value,
-    }
-}
-
-/// Whether `value` is a product, a number the text says among what it
-/// multiplies.
-fn by_a_number(function: &Function, value: Handle<Expression>) -> bool {
-    let is_number = |factor: Handle<Expression>| match function.expressions[under_casts(function, factor)] {
-        Expression::Literal(_) | Expression::Constant(_) | Expression::Splat { .. } | Expression::Compose { .. } => true,
-        _ => by_a_number(function, factor),
-    };
-    match function.expressions[value] {
-        Expression::Binary { op: BinaryOperator::Multiply, left, right } => is_number(left) || is_number(right),
-        _ => false,
     }
 }
 

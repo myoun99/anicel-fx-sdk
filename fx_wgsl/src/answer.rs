@@ -4,8 +4,8 @@
 
 use naga::valid::FunctionInfo;
 use naga::{
-    BinaryOperator, Expression, Function, Handle, Literal, MathFunction, Module, ScalarKind, TypeInner, UnaryOperator,
-    VectorSize,
+    Arena, BinaryOperator, Expression, Function, Handle, Literal, LocalVariable, MathFunction, Module, ScalarKind,
+    TypeInner, UnaryOperator, VectorSize,
 };
 
 /// What a name of same.wgsl begins with where the function is left as it is
@@ -72,7 +72,7 @@ pub(crate) enum Answer {
     Each(&'static str),
     /// This of the library's, of the whole: its name ends with how many
     /// components what it is handed has.
-    Whole(&'static str),
+    Sized(&'static str),
     /// This of the library's, whose name says how many.
     Named(&'static str),
     /// Products summed, a matrix one side of them.
@@ -81,6 +81,27 @@ pub(crate) enum Answer {
     Columns,
     /// A number's two parts, as `modf` or `frexp` gives them in one.
     Two,
+}
+
+/// How an operation on whole numbers is answered that a device may have
+/// wrong (whole.wgsl has which, and which device).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Whole {
+    /// This of whole.wgsl's, a component at a time.
+    Each(&'static str),
+    /// The device's own, this side of it a number no compiler knows.
+    Late(Handle<Expression>),
+}
+
+/// What a pointer points into.
+#[derive(PartialEq)]
+enum Root {
+    /// A variable of the function's own ...
+    Own(Handle<LocalVariable>),
+    /// ... of its caller's, by which argument it was handed ...
+    Handed(u32),
+    /// ... or of the whole invocation's.
+    Invocation,
 }
 
 impl<'m> Code<'m> {
@@ -125,6 +146,94 @@ impl<'m> Code<'m> {
             },
             _ => Answer::AsIs,
         }
+    }
+
+    /// How `handle` is answered where it is of whole numbers and a device may
+    /// have it wrong; none of one that is a shift or a mask by another name,
+    /// by a power of two the text says.
+    pub(crate) fn whole(self, handle: Handle<Expression>) -> Option<Whole> {
+        let signed = match self.inner(handle).scalar_kind()? {
+            ScalarKind::Sint => true,
+            ScalarKind::Uint => false,
+            _ => return None,
+        };
+        let each = |of_u32, of_i32| Some(Whole::Each(if signed { of_i32 } else { of_u32 }));
+        match self.function.expressions[handle] {
+            Expression::Binary { op: BinaryOperator::Divide | BinaryOperator::Modulo, right, .. }
+                if !signed && self.says(right, u32::is_power_of_two) =>
+            {
+                None
+            }
+            Expression::Binary { op: BinaryOperator::Divide, .. } => each("whole_over_u32", "whole_over_i32"),
+            Expression::Binary { op: BinaryOperator::Modulo, .. } => each("whole_rest_u32", "whole_rest_i32"),
+            Expression::Math { fun: MathFunction::CountLeadingZeros, .. } => each("left_zeros_u32", "left_zeros_i32"),
+            Expression::Binary { op: BinaryOperator::Multiply, left, right }
+            | Expression::Math { fun: MathFunction::Dot, arg: left, arg1: Some(right), .. } => {
+                let shifts = |side| self.says(side, |word| word == 0 || word.is_power_of_two());
+                let said = |side: &Handle<Expression>| self.says(*side, |_| true);
+                // One the text says, for that costs nothing as it is run.
+                let late = [left, right].into_iter().find(said).unwrap_or(right);
+                (!shifts(left) && !shifts(right)).then_some(Whole::Late(late))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the text says what whole number each component of `handle` is
+    /// and `is` says yes to all.
+    fn says(self, handle: Handle<Expression>, is: impl Fn(u32) -> bool) -> bool {
+        self.said(&self.function.expressions, handle, &is)
+    }
+
+    fn said(self, within: &Arena<Expression>, handle: Handle<Expression>, is: &impl Fn(u32) -> bool) -> bool {
+        match within[handle] {
+            Expression::Literal(Literal::U32(word)) => is(word),
+            Expression::Literal(Literal::I32(word)) => is(word as u32),
+            Expression::Constant(constant) => {
+                self.said(&self.module.global_expressions, self.module.constants[constant].init, is)
+            }
+            Expression::Splat { value, .. } => self.said(within, value, is),
+            Expression::Compose { ref components, .. } => components.iter().all(|&part| self.said(within, part, is)),
+            _ => false,
+        }
+    }
+
+    /// Whether the `at`th of `arguments`, a pointer, is to the whole of a
+    /// variable of the function's or its caller's, and no other of them into
+    /// that one.
+    pub(crate) fn is_handed_alone(self, at: usize, arguments: &[Handle<Expression>]) -> bool {
+        let (whole, root) = self.root(arguments[at]);
+        let into_it = arguments.iter().filter(|&&argument| self.root(argument).1 == root).count();
+        whole && root != Root::Invocation && into_it == 1
+    }
+
+    /// Whether `pointer` is to the whole of what it points into, and that. Of
+    /// what is no pointer, nothing a pointer to a function's own points into.
+    fn root(self, mut pointer: Handle<Expression>) -> (bool, Root) {
+        let mut whole = true;
+        loop {
+            let root = match self.function.expressions[pointer] {
+                Expression::Access { base, .. } | Expression::AccessIndex { base, .. } => {
+                    (whole, pointer) = (false, base);
+                    continue;
+                }
+                Expression::LocalVariable(own) => Root::Own(own),
+                Expression::FunctionArgument(at) => Root::Handed(at),
+                _ => Root::Invocation,
+            };
+            return (whole, root);
+        }
+    }
+
+    /// The size of a vector of whole numbers, none of one alone, and whether
+    /// they are signed.
+    pub(crate) fn whole_shape(self, handle: Handle<Expression>) -> (Option<VectorSize>, bool) {
+        let inner = self.inner(handle);
+        let size = match *inner {
+            TypeInner::Vector { size, .. } => Some(size),
+            _ => None,
+        };
+        (size, inner.scalar_kind() == Some(ScalarKind::Sint))
     }
 
     fn sum(self, op: BinaryOperator, left: Handle<Expression>, right: Handle<Expression>) -> Answer {
@@ -201,7 +310,7 @@ impl<'m> Code<'m> {
         match (self.answer(handle), &self.function.expressions[handle]) {
             (Answer::Each(name), _) => of(full(name), self.components(handle)),
             (Answer::Named(name), _) => of(full(name), 1),
-            (Answer::Whole(name), &Expression::Math { arg, .. }) => of(self.whole(name, arg), 1),
+            (Answer::Sized(name), &Expression::Math { arg, .. }) => of(self.sized(name, arg), 1),
             (Answer::Rows, &Expression::Binary { left, right, .. }) => {
                 let count = |side| self.float(side).map_or(1, Shape::count);
                 // A product and a sum for each of the matrix's, times the
@@ -225,7 +334,7 @@ impl<'m> Code<'m> {
     }
 
     /// The library's `name` for what has as many components as `argument`.
-    pub(crate) fn whole(self, name: &str, argument: Handle<Expression>) -> String {
+    pub(crate) fn sized(self, name: &str, argument: Handle<Expression>) -> String {
         let size = match self.float(argument) {
             Some(Shape::Vector(size) | Shape::Matrix(size, _)) => size as u32,
             _ => 1,
@@ -284,15 +393,15 @@ fn of_builtin(fun: MathFunction) -> Option<Answer> {
         F::InverseSqrt => Answer::Each("same_inverse_root"),
         F::Sqrt => Answer::Each("left_root"),
         F::Ldexp => Answer::Each("left_scaled"),
-        F::Dot => Answer::Whole("dot"),
-        F::Length => Answer::Whole("length"),
-        F::Distance => Answer::Whole("distance"),
-        F::Normalize => Answer::Whole("normalize"),
-        F::Cross => Answer::Whole("cross"),
-        F::FaceForward => Answer::Whole("face_forward"),
-        F::Reflect => Answer::Whole("reflect"),
-        F::Refract => Answer::Whole("refract"),
-        F::Determinant => Answer::Whole("determinant"),
+        F::Dot => Answer::Sized("dot"),
+        F::Length => Answer::Sized("length"),
+        F::Distance => Answer::Sized("distance"),
+        F::Normalize => Answer::Sized("normalize"),
+        F::Cross => Answer::Sized("cross"),
+        F::FaceForward => Answer::Sized("face_forward"),
+        F::Reflect => Answer::Sized("reflect"),
+        F::Refract => Answer::Sized("refract"),
+        F::Determinant => Answer::Sized("determinant"),
         F::Pack4x8snorm => Answer::Named("same_pack4x8snorm"),
         F::Pack4x8unorm => Answer::Named("same_pack4x8unorm"),
         F::Pack2x16snorm => Answer::Named("same_pack2x16snorm"),

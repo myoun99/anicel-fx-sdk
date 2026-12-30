@@ -125,7 +125,7 @@ fn anicel_host_left_root(a: f32) -> f32 {
     s = s + 1;
   }
   let up = select(0, 1, left > s);
-  return bitcast<f32>((((e - 173) / 2 + 150) << 23u) + s - 0x800000 + up);
+  return bitcast<f32>(((((e - 173) >> 1u) + 150) << 23u) + s - 0x800000 + up);
 }
 
 // Of 24 bits at the most, so a float as it is.

@@ -16,6 +16,11 @@ publish = false
 # by the same parser and validator the device compiles it with.
 naga = { version = "=30.0.1", features = ["wgsl-in", "wgsl-out"] }
 
+[dev-dependencies]
+# What a device's driver is given, written as each platform has it: naga may
+# take what one of its writers cannot (same.rs's `called`).
+naga = { version = "=30.0.1", features = ["hlsl-out", "msl-out", "spv-out"] }
+
 [features]
 # The SDK's plugins as source (src/sources.rs), for a host's tests that open
 # what the SDK opens — off in every host's build.

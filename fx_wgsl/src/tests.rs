@@ -1,3 +1,4 @@
+use crate::same_tests::opened;
 use crate::sources::{BESIDE, DISPLACE, ENDLESS, EXAMPLES, FLOAT, GROUP_SUM, HISTOGRAM, MIRROR, ROW_BLUR};
 use crate::{Anicel, Asks, Cut, EVERY_DEVICE, Frame, Kernel, PRELUDE, Refusal, Value, open, open_uncut};
 
@@ -45,10 +46,6 @@ fn picture<'a>(size: [i32; 2], reach: i32, input: &'a [u32], rows: &'a [u32], va
     }
 }
 
-fn opened(plugin: &str) -> Kernel {
-    open(plugin).unwrap_or_else(|refusal| panic!("refused: {refusal}"))
-}
-
 fn refusal(plugin: &str) -> Refusal {
     match open(plugin) {
         Ok(_) => panic!("opened:\n{plugin}"),
@@ -82,7 +79,7 @@ fn the_fixtures_open_and_draw_alike_on_every_device() {
         ("beside", BESIDE),
     ];
     for (name, source) in fixtures {
-        let kernel = open(source).unwrap_or_else(|refusal| panic!("{name}: {refusal}"));
+        let kernel = opened(source);
         assert_eq!(kernel.differs(), [], "{name}");
         assert!(kernel.needs() <= Anicel(1, 0, 1), "{name}: an older Anicel reads it still");
     }
@@ -188,10 +185,17 @@ fn the_endless_plugin_is_cut_in_its_reach_and_its_render() {
     assert_eq!(kernel.render(&frame, &mut output), Err(Cut));
 }
 
+/// `plugin`'s text with what the host writes in it (count.rs), before any of
+/// it is answered.
+fn counted(plugin: &str) -> String {
+    let (module, info) = crate::read(&format!("{plugin}\n{PRELUDE}"), plugin).unwrap_or_else(|refusal| panic!("{refusal}"));
+    crate::count::count(&module, &info, plugin, true).0
+}
+
 /// The cost one turn of the counted text's first charge names.
-fn first_turn(kernel: &Kernel) -> u32 {
-    let turn = kernel.loops().first().expect("a loop").turn;
-    let source = kernel.source();
+fn first_turn(plugin: &str) -> u32 {
+    let turn = opened(plugin).loops().first().expect("a loop").turn;
+    let source = counted(plugin);
     assert!(source.contains(&format!("anicel_host_spend({turn}u)")), "the charge it writes:\n{source}");
     turn as u32
 }
@@ -201,8 +205,8 @@ fn a_plugin_is_cut_at_the_one_turn_its_share_runs_out_at() {
     // Ten turns cost ten charges: a share of exactly that ends the loop
     // whole, one less cuts it — the same place on every device, since the
     // cost is read from the source.
-    let kernel = opened(&plugin("", "", "var n = 0u;\nfor (var i = 0u; i < 10u; i++) { n += 1u; }\nreturn n;"));
-    let turn = first_turn(&kernel);
+    let source = plugin("", "", "var n = 0u;\nfor (var i = 0u; i < 10u; i++) { n += 1u; }\nreturn n;");
+    let (kernel, turn) = (opened(&source), first_turn(&source));
     assert!(turn > 1, "a turn costs its size, not one: {turn}");
     assert_eq!(reach_of(&kernel, &ask(&[], 10 * turn)), Ok(10));
     assert_eq!(reach_of(&kernel, &ask(&[], 10 * turn - 1)), Err(Cut));
@@ -212,15 +216,16 @@ fn a_plugin_is_cut_at_the_one_turn_its_share_runs_out_at() {
 fn a_kernel_says_each_loops_turn_in_the_order_they_are_written() {
     // A helper's loop, the render's and the reach's — each a size of its
     // own, so the order shows.
-    let kernel = opened(&plugin(
+    let written = plugin(
         "fn helper(x: u32) -> u32 { var n = x; loop { n += 1u; if n > 9u { break; } } return n; }",
         "var k = 0u;\nfor (var i = 0u; i < 3u; i++) { k += i * 3u + 1u; k ^= i; k = k * 5u + i; }\nanicel_out(k);",
         "var n = 0u;\nwhile n < 2u { n += 1u; }\nreturn helper(n);",
-    ));
+    );
+    let kernel = opened(&written);
     let loops = kernel.loops();
     let lines: Vec<_> = loops.iter().map(|l| l.line).collect();
     assert_eq!(lines, [1, 5, 10], "the line each is written on: {loops:?}");
-    let source = kernel.source();
+    let source = counted(&written);
     let mut after = 0;
     for turn in loops.iter().map(|l| l.turn) {
         let at = source[after..].find(&format!("anicel_host_spend({turn}u)")).unwrap_or_else(|| {
@@ -335,9 +340,7 @@ fn the_examples_that_loop_say_about_twice_what_they_spend() {
 
 #[test]
 fn every_loop_of_the_plugins_pays_and_the_render_enters_first() {
-    let kernel = opened(BLUR);
-    let source = kernel.source();
-    let plugin_part = &source[..source.len() - PRELUDE.len()];
+    let plugin_part = counted(BLUR);
     assert_eq!(plugin_part.matches("anicel_host_spend(").count(), 2, "the blur's two loops:\n{plugin_part}");
     assert!(
         plugin_part.contains(
@@ -357,8 +360,7 @@ fn a_render_reads_its_ids_as_the_whole_run_has_them_in_any_chunk() {
                @builtin(workgroup_id) group: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {\n\
                anicel_out(at.x | (at.y << 8u) | (group.x << 16u) | (group.y << 20u) | (groups.x << 24u) | (groups.y << 28u));\n}\n\
                fn anicel_reach() -> u32 { return 0u; }";
-    let kernel = opened(ids);
-    let source = kernel.source();
+    let (kernel, source) = (opened(ids), counted(ids));
     for (name, taken) in [
         ("at", "anicel_host_raw_at + vec3<u32>(anicel_host_frame.chunk * vec2<u32>(4u, 2u), 0u)"),
         ("group", "anicel_host_raw_group + vec3<u32>(anicel_host_frame.chunk, 0u)"),
@@ -392,9 +394,7 @@ fn a_shift_takes_its_amount_mod_32_as_wgsl_has_it() {
                   fn anicel_reach() -> u32 {\n\
                   var by = 35u; let far = 34u + by; var v = 1u << by; v <<= far; v |= by_argument(far);\n\
                   return v + far * 1000u;\n}";
-    let kernel = opened(shifts);
-    let source = kernel.source();
-    let plugin_part = &source[..source.len() - PRELUDE.len()];
+    let (kernel, plugin_part) = (opened(shifts), counted(shifts));
     assert_eq!(plugin_part.matches(") % 32u)").count(), 7, "every amount it shifts by, nested ones too:\n{plugin_part}");
     assert!(plugin_part.contains("1u << ((by.x) % 32u)"), "{plugin_part}");
     assert!(plugin_part.contains("vec2<u32>(2u) << ((by) % 32u)"), "a vector's amount, by name:\n{plugin_part}");
@@ -405,60 +405,15 @@ fn a_shift_takes_its_amount_mod_32_as_wgsl_has_it() {
 }
 
 #[test]
-fn a_product_shifted_down_is_kept_whole() {
-    // A Galaxy Tab's GPU shifts the number and not the product, unless the
-    // product is a sum: the host's zero makes it one.
-    let source = "const five = 5u;\n\
-                  fn anicel_reach() -> u32 {\n\
-                  let x = u32(anicel_value(0, 0));\n\
-                  let p = 7u * x;\n\
-                  let q = i32(x) * -9;\n\
-                  let v = (vec2<u32>(x, x + 1u) * vec2<u32>(3u, 5u)) >> vec2<u32>(1u);\n\
-                  return ((five * x) >> 1u) + (p >> 2u) + (p >> 3u) + u32(q >> 1u) + (u32(i32(x) * 11) >> 3u) + v.x + v.y\n\
-                  + ((x * 3u * x) >> 1u) + (((5u * x) >> 1u) >> (x & 1u));\n}\n\
-                  @compute @workgroup_size(8, 8)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) { anicel_out((3u * at.x) >> 1u); }\n";
-    let kernel = opened(source);
-    for kept in [
-        "five * x + anicel_host_frame.spare)",
-        // Shifted twice, and kept once.
-        "let p = 7u * x + anicel_host_frame.spare;",
-        "let q = i32(x) * -9 + i32(anicel_host_frame.spare);",
-        "vec2<u32>(3u, 5u) + anicel_host_frame.spare)",
-        "u32(i32(x) * 11 + i32(anicel_host_frame.spare))",
-        "x * 3u * x + anicel_host_frame.spare)",
-        "((5u * x + anicel_host_frame.spare) >>",
-        "3u * at.x + anicel_host_frame.spare)",
-    ] {
-        assert!(kernel.source().contains(kept), "{kept}:\n{}", kernel.source().split("// ── ").next().unwrap());
-    }
-    let x = 1237u32;
-    let parts = [
-        (5 * x) >> 1,
-        (7 * x) >> 2,
-        (7 * x) >> 3,
-        ((x as i32 * -9) >> 1) as u32,
-        (x * 11) >> 3,
-        (3 * x) >> 1,
-        (5 * (x + 1)) >> 1,
-        (x * 3 * x) >> 1,
-        ((5 * x) >> 1) >> (x & 1),
-    ];
-    let wgsl = parts.into_iter().fold(0, u32::wrapping_add);
-    assert_eq!(reach_of(&kernel, &ask(&[[x as i32, 0, 0, 0]], 1_000)), Ok(wgsl));
-    let left = opened(&plugin("", "anicel_out(((3u * at.x + 1u) >> 1u) + ((at.x * at.y) >> 1u) + ((3u * at.x) << 1u));", "return 0u;"));
-    assert!(!left.source().split("// ── ").next().unwrap().contains("spare"), "a sum, a product of no number, a shift up");
-}
-
-#[test]
 fn a_call_in_a_loop_costs_what_it_calls() {
     // The same loop, calling a helper of one statement or of ten: only the
     // callee's straight size tells the two turns apart.
     let turn_with = |helper_body: &str| {
-        first_turn(&opened(&plugin(
+        first_turn(&plugin(
             &format!("fn helper(x: u32) -> u32 {{ {helper_body} }}"),
             "",
             "var n = 0u;\nloop { n += helper(n) & 1u; n += 1u; if n > 3u { break; } }\nreturn n;",
-        )))
+        ))
     };
     let small = turn_with("return x;");
     let big = turn_with("let a = x * 3u; let b = a + 7u; let c = b ^ a; let d = c * c; return d + b;");
@@ -467,26 +422,22 @@ fn a_call_in_a_loop_costs_what_it_calls() {
 
 #[test]
 fn braces_in_comments_do_not_move_a_charge() {
-    let kernel = opened(&plugin(
-        "",
-        "",
-        "var n = 0u;\nfor (var i = 0u; i < 3u; i++) /* { */ // {\n{ n += 1u; }\nreturn n;",
-    ));
-    assert_eq!(reach_of(&kernel, &ask(&[], 1_000_000)), Ok(3));
-    assert!(kernel.source().contains("// {\n{ if anicel_host_spend("), "{}", kernel.source());
+    let source = plugin("", "", "var n = 0u;\nfor (var i = 0u; i < 3u; i++) /* { */ // {\n{ n += 1u; }\nreturn n;");
+    assert_eq!(reach_of(&opened(&source), &ask(&[], 1_000_000)), Ok(3));
+    assert!(counted(&source).contains("// {\n{ if anicel_host_spend("), "{}", counted(&source));
 }
 
 #[test]
 fn a_builtin_over_four_bytes_is_called_through_the_prelude() {
     // count.rs's 🔧: every device compiles the same 32-bit shifts for them.
-    let kernel = opened(&plugin(
+    let source = plugin(
         "fn mine(v: vec4<u32>) -> u32 { return 1u ^ pack4xU8(v); }",
         "let v = vec4<u32>(at.xy, 300u, 4u);\n\
          let w = mine(v) ^ pack4xU8Clamp(v) ^ pack4xI8(vec4<i32>(v)) ^ pack4xI8Clamp(vec4<i32>(v));\n\
          anicel_out(w ^ unpack4xU8(w).x ^ u32(unpack4xI8(w).y) ^ dot4U8Packed(w, w) ^ u32(dot4I8Packed(w, w)));",
         "return 7u ^ pack4xU8(vec4<u32>(u32(anicel_value(0, 0))) >> vec4<u32>(0u, 8u, 16u, 24u));",
-    ));
-    let plugin_part = kernel.source().split(PRELUDE).next().expect("the plugin comes first");
+    );
+    let (kernel, plugin_part) = (opened(&source), counted(&source));
     for called in [
         "anicel_host_pack4xU8(v)",
         "anicel_host_pack4xU8Clamp(v)",
@@ -769,8 +720,8 @@ fn a_refusal_names_the_plugins_line() {
 
 #[test]
 fn a_float_is_the_hosts_to_answer_however_one_is_written() {
-    // 🗣️-Q15 「그리는 코드에서만 float 를 연다」: the source the device is
-    // given has the host's answers, and needs the Anicel that has them.
+    // 🗣️-Q15 「그리는 코드에서만 float 를 연다」: it needs the Anicel that
+    // has the host's answers.
     let cases = [
         ("a literal", "let x = 1.5;", true),
         ("a conversion", "let x = u32(f32(at.x));", true),
@@ -787,7 +738,6 @@ fn a_float_is_the_hosts_to_answer_however_one_is_written() {
         let kernel = opened(&plugin("", body, "return 0u;"));
         assert_eq!(kernel.differs(), [], "{what}: {body}");
         assert_eq!(kernel.needs(), if floats { Anicel(1, 0, 2) } else { Anicel(1, 0, 0) }, "{what}: {body}");
-        assert_eq!(kernel.source().ends_with(PRELUDE), !floats, "{what}: {body}");
         assert_eq!(kernel.holds_floats(), floats, "{what}: {body}");
     }
 }
@@ -1023,19 +973,20 @@ fn a_cut_in_a_barriers_loop_takes_the_whole_group_out() {
     // group leaves it on its first turn once any of it was cut — each pixel
     // says how many rounds it ran. The CPU's run stops, rather than waits,
     // if any invocation meets a barrier the others do not.
-    let kernel = opened(&indexed(
+    let source = indexed(
         "var<workgroup> cells: array<u32, 256>;",
         "var spent = 0u;\nfor (var k = 0u; k < i; k++) { spent += 1u; }\n\
          var rounds = 0u;\n\
          for (var round = 0u; round < 8u; round++) {\ncells[i] = spent + round;\nworkgroupBarrier();\nrounds += 1u;\n}\n\
          anicel_out(spent << 4u | rounds);",
-    ));
+    );
+    let kernel = opened(&source);
     let input = [0u32; 256];
     let mut output = [0u32; 256];
     let frame = picture([16, 16], 0, &input, &[], &[]);
     kernel.render(&frame, &mut output).expect("enough to spend");
     assert_eq!(output.to_vec(), (0..256).map(|i| i << 4 | 8).collect::<Vec<u32>>());
-    let short = Frame { fuel: 100 * first_turn(&kernel), ..frame };
+    let short = Frame { fuel: 100 * first_turn(&source), ..frame };
     assert_eq!(kernel.render(&short, &mut output), Err(Cut));
     assert!(output.iter().all(|word| word & 15 == 0), "no invocation ran a round: {output:?}");
 }
@@ -1477,9 +1428,9 @@ fn a_plugin_opened_uncut_gives_the_device_no_charge_and_the_cpu_its_count() {
     // 🗣️-Q18: 「끊지 않음」 — the device runs it as written; the reach, on
     // the CPU, still ends at the share it is given.
     let kernel = open_uncut(ENDLESS).unwrap_or_else(|refusal| panic!("refused: {refusal}"));
-    let plugin_part = kernel.source().split(PRELUDE).next().expect("the plugin comes first");
-    assert!(!plugin_part.contains("anicel_host_spend"), "no charge for the device:\n{plugin_part}");
-    assert!(plugin_part.contains("anicel_host_enter("), "it enters all the same:\n{plugin_part}");
+    let source = kernel.source();
+    assert!(!source.contains("anicel_host_spend"), "no charge for the device:\n{source}");
+    assert!(source.contains("anicel_host_enter("), "it enters all the same:\n{source}");
     assert!(!kernel.cut());
     assert!(opened(ENDLESS).cut());
     assert_eq!(kernel.loops(), opened(ENDLESS).loops());

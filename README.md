@@ -160,6 +160,10 @@ asks each one anyway, once a run, before it opens a plugin that holds floats,
 and opens none where the answer is another: it says so, and draws nothing
 wrong.
 
+Integers are alike too. Anicel works out their quotients, their remainders and
+`countLeadingZeros` itself, and keeps a device's compiler from working a
+product out ahead: one maker's driver has some of those wrong.
+
 It has its price: a plugin that does little but floats takes four to seven
 times as long as it would with the device's own. Integers cost nothing more —
 where a loop runs many times a pixel, as in a blur, add up in integers and

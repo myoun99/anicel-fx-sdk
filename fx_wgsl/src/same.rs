@@ -1,7 +1,10 @@
 //! WHAT A DEVICE ANSWERS ITS OWN WAY, ALIKE ON EVERY ONE: each operation on
 //! floats a plugin's kernel holds put through one that answers the same
-//! everywhere (answer.rs, same.wgsl), and each `switch` taken apart into
-//! `if`s (same/ways.rs) — over naga's own IR, as the plugin is opened.
+//! everywhere (answer.rs, same.wgsl), and what a maker's driver, or naga's
+//! own writer for one platform, has wrong written another way: some
+//! operations on whole numbers (whole.wgsl), a `switch` (same/ways.rs) and a
+//! pointer into a part ([`Body::called`]) — over naga's IR, as the plugin is
+//! opened.
 //!
 //! 🗣️유저 2026-12-30 (card a-plugin-may-draw-with-floats-and-the-devices-
 //! limits): 「전플랫폼 동일결과는 지켜지는거지? 그거만 지켜지면 뭘 하든
@@ -49,21 +52,36 @@ use naga::compact::{KeepUnused, compact};
 use naga::proc::Emitter;
 use naga::valid::ModuleInfo;
 use naga::{
-    Arena, AtomicFunction, BinaryOperator, Block, Expression, Function, Handle, Literal, LocalVariable, MathFunction,
-    Module, Scalar, Span, Statement, TypeInner, VectorSize,
+    AddressSpace, Arena, AtomicFunction, BinaryOperator, Block, Expression, Function, FunctionArgument, GlobalVariable,
+    Handle, Literal, LocalVariable, MathFunction, Module, Scalar, ScalarKind, Span, Statement, TypeInner, VectorSize,
 };
 
-use crate::answer::{Answer, Code, LEFT, Shape, full, held};
-pub(crate) use ways::chooses;
+use crate::answer::{Answer, Code, LEFT, Shape, Whole, full, held};
 
 /// The functions a float is answered by, appended after the prelude where a
 /// plugin holds one.
 pub(crate) const LIBRARY: &str = include_str!("same.wgsl");
 
-/// What the rest of [`LIBRARY`]'s names begin with, by how each is itself
-/// taken.
+/// The functions some operations on whole numbers are answered by, appended
+/// where a plugin holds one ([`wholes`]).
+pub(crate) const WHOLES: &str = include_str!("whole.wgsl");
+
+/// What the rest of their names begin with, by how each is itself taken.
 const LIGHT: &str = "anicel_host_light_";
 const SAME: &str = "anicel_host_same_";
+const WHOLE: &str = "anicel_host_whole_";
+
+/// Whether any of `module`'s functions holds an operation on whole numbers
+/// that one of [`WHOLES`] answers.
+pub(crate) fn wholes(module: &Module, info: &ModuleInfo) -> bool {
+    let functions = module.functions.iter().map(|(handle, function)| (function, &info[handle]));
+    let entries = module.entry_points.iter().enumerate();
+    let mut all = functions.chain(entries.map(|(index, entry)| (&entry.function, info.get_entry_point(index))));
+    all.any(|(function, info)| {
+        let code = Code { module, function, info };
+        function.expressions.iter().any(|(handle, _)| matches!(code.whole(handle), Some(Whole::Each(_))))
+    })
+}
 
 /// `plugin` with each of `folded` — where a builtin that naga works out is
 /// written — put off: its first number is a sum with a zero that is known
@@ -87,12 +105,20 @@ pub(crate) fn put_off(plugin: &str, folded: &[usize]) -> (String, Vec<usize>) {
     (with(&late), stay)
 }
 
-/// `module` — a plugin's with the prelude after it — with each `switch` taken
-/// apart, and each operation on floats put through its answer where the
-/// plugin holds some: [`LIBRARY`] is in it then. Valid where `module` is.
+/// `module` — a plugin's with the prelude after it, and [`WHOLES`] where it
+/// asks for them — with each `switch` taken apart, each function handed
+/// variables of its caller's own alone, each operation on whole numbers that
+/// a device may have wrong put through its answer, and each on floats where
+/// it holds some ([`LIBRARY`] is in it then). Valid where `module` is.
 pub(crate) fn alike(module: &Module, info: &ModuleInfo, floats: bool) -> Module {
-    let mut turn =
-        Turn { floats, made: module.clone(), moved: HashMap::new(), named: HashMap::new(), swapped: HashMap::new() };
+    let mut turn = Turn {
+        floats,
+        zero: zero_of(module),
+        made: module.clone(),
+        moved: HashMap::new(),
+        named: HashMap::new(),
+        swapped: HashMap::new(),
+    };
     turn.made.functions = Arena::new();
     turn.name_the_nameless();
     for (_, expression) in turn.made.global_expressions.iter_mut() {
@@ -101,7 +127,7 @@ pub(crate) fn alike(module: &Module, info: &ModuleInfo, floats: bool) -> Module 
     // The library first, as it is written: the plugin's come to call it.
     let is_library = |function: &Function| {
         let name = function.name.as_deref().unwrap_or("");
-        [LEFT, LIGHT, SAME].into_iter().any(|begins| name.starts_with(begins))
+        [LEFT, WHOLE, LIGHT, SAME].into_iter().any(|begins| name.starts_with(begins))
     };
     let mut order: Vec<_> = module.functions.iter().collect();
     order.sort_by_key(|(_, function)| !is_library(function));
@@ -132,6 +158,17 @@ pub(crate) fn drawn_alone(module: &Module) -> Module {
     alone
 }
 
+/// Where the zero lies that no compiler knows: the host's own word, and which
+/// of its frame's it is.
+fn zero_of(module: &Module) -> (Handle<GlobalVariable>, u32) {
+    let named = |name: &Option<String>, is: &str| name.as_deref() == Some(is);
+    let frame = module.global_variables.iter().find(|(_, variable)| named(&variable.name, "anicel_host_frame"));
+    let (frame, variable) = frame.expect("the prelude has a frame");
+    let TypeInner::Struct { members, .. } = &module.types[variable.ty].inner else { unreachable!("a frame is a struct") };
+    let spare = members.iter().position(|member| named(&member.name, "spare")).expect("the frame has a word to spare");
+    (frame, spare as u32)
+}
+
 /// A number the text says, held as every other float is.
 fn hold_number(expression: &mut Expression) {
     if let Expression::Literal(Literal::F32(number)) = expression {
@@ -144,6 +181,8 @@ struct Turn {
     /// Whether the floats in it are answered: the prelude's are none that is
     /// drawn with where the plugin holds none.
     floats: bool,
+    /// Where the zero lies that no compiler knows ([`zero_of`]).
+    zero: (Handle<GlobalVariable>, u32),
     made: Module,
     /// Where each function that is made lies now, by where it lay ...
     moved: HashMap<Handle<Function>, Handle<Function>>,
@@ -170,10 +209,21 @@ impl Turn {
         }
     }
 
+    /// What `ty`, an argument's, is now: a pointer to a variable of the
+    /// invocation's is handed no more ([`Body::called`]).
+    fn handed(&mut self, ty: Handle<naga::Type>) -> Handle<naga::Type> {
+        let TypeInner::Pointer { base, space: AddressSpace::Private } = self.made.types[ty].inner else { return ty };
+        let inner = TypeInner::Pointer { base, space: AddressSpace::Function };
+        self.made.types.insert(naga::Type { name: None, inner }, Span::default())
+    }
+
     /// `code`'s function, its floats answered — `light` of one whose sums
     /// are kept apart and no more.
     fn function(&mut self, code: Code<'_>, light: bool) -> Function {
         let old = code.function;
+        let arguments =
+            old.arguments.iter().map(|argument| FunctionArgument { ty: self.handed(argument.ty), ..argument.clone() });
+        let arguments = arguments.collect();
         let mut body = Body {
             turn: self,
             code,
@@ -182,6 +232,7 @@ impl Turn {
             map: HashMap::new(),
             emitter: Emitter::default(),
             variables: Arena::new(),
+            zeros: None,
             goes_on: None,
         };
         for (handle, expression) in old.expressions.iter() {
@@ -198,10 +249,14 @@ impl Turn {
             let init = variable.init.map(|init| body.start(init));
             body.variables.append(LocalVariable { init, ..variable.clone() }, old.local_variables.get_span(handle));
         }
-        let block = body.block(&old.body);
+        let mut block = Block::new();
+        if old.expressions.iter().any(|(handle, _)| matches!(code.whole(handle), Some(Whole::Late(_)))) {
+            body.read_zeros(&mut block);
+        }
+        block.extend_block(body.block(&old.body));
         Function {
             name: old.name.clone(),
-            arguments: old.arguments.clone(),
+            arguments,
             result: old.result.clone(),
             local_variables: body.variables,
             expressions: body.made,
@@ -222,6 +277,9 @@ struct Body<'t, 'm> {
     map: HashMap<Handle<Expression>, Handle<Expression>>,
     emitter: Emitter,
     variables: Arena<LocalVariable>,
+    /// The zero that no compiler knows, and the same signed, in a function
+    /// that asks for it.
+    zeros: Option<[Handle<Expression>; 2]>,
     /// Where a `continue` is told of that stands in a loop a `switch` was
     /// taken apart into, and is of the loop around that ([`Body::apart`]).
     goes_on: Option<Handle<Expression>>,
@@ -255,6 +313,28 @@ impl Body<'_, '_> {
         out.push(Statement::Call { function, arguments, result: Some(result) }, Span::default());
         self.emitter.start(&self.made);
         result
+    }
+
+    /// Reads the zero no compiler knows, before all else.
+    fn read_zeros(&mut self, out: &mut Block) {
+        let (frame, index) = self.turn.zero;
+        let base = self.put(Expression::GlobalVariable(frame));
+        self.emitter.start(&self.made);
+        let pointer = self.put(Expression::AccessIndex { base, index });
+        let zero = self.put(Expression::Load { pointer });
+        let signed = self.put(Expression::As { expr: zero, kind: ScalarKind::Sint, convert: None });
+        self.flush(out);
+        self.zeros = Some([zero, signed]);
+    }
+
+    /// What the old expression `handle`, a whole number or several, is now:
+    /// one no compiler knows, by that zero.
+    fn late(&mut self, handle: Handle<Expression>) -> Handle<Expression> {
+        let (size, signed) = self.code.whole_shape(handle);
+        let zeros = self.zeros.expect("read where a function asks for it");
+        let zero = zeros[usize::from(signed)];
+        let right = size.map_or(zero, |size| self.put(Expression::Splat { size, value: zero }));
+        self.put(Expression::Binary { op: BinaryOperator::ExclusiveOr, left: self.map[&handle], right })
     }
 
     /// What the device made of `size` components, held.
@@ -299,6 +379,26 @@ impl Body<'_, '_> {
     fn each(&mut self, out: &mut Block, name: &str, count: u32, arguments: &[Handle<Expression>]) -> Handle<Expression> {
         let parts = self.of_each(out, name, count, arguments);
         self.together(parts, None)
+    }
+
+    /// The old expression `handle`, an operation on whole numbers that is
+    /// answered as `whole` says.
+    fn whole(&mut self, out: &mut Block, handle: Handle<Expression>, whole: Whole) -> Handle<Expression> {
+        let old = &self.code.function.expressions[handle];
+        match whole {
+            Whole::Each(name) => {
+                let parts = self.of_each(out, &full(name), self.code.components(handle), &handed(old));
+                let scalar = if self.code.whole_shape(handle).1 { Scalar::I32 } else { Scalar::U32 };
+                self.together_of(parts, None, scalar)
+            }
+            Whole::Late(side) => {
+                let late = self.late(side);
+                let known = self.map.insert(side, late).expect("computed before");
+                let made = self.as_it_was(old);
+                self.map.insert(side, known);
+                made
+            }
+        }
     }
 
     fn of_each(
@@ -349,6 +449,11 @@ impl Body<'_, '_> {
     /// Computes the old expression `handle`, answered as [`Code::answer`]
     /// says.
     fn compute(&mut self, out: &mut Block, handle: Handle<Expression>) {
+        if let Some(whole) = self.code.whole(handle) {
+            let made = self.whole(out, handle, whole);
+            self.map.insert(handle, made);
+            return;
+        }
         let old = &self.code.function.expressions[handle];
         let answer = if self.turn.floats { self.code.answer(handle) } else { Answer::AsIs };
         let made = match (answer, old) {
@@ -369,9 +474,9 @@ impl Body<'_, '_> {
                 self.put(of(MathFunction::Min, most, high))
             }
             (Answer::Each(name), _) => self.each(out, &full(name), self.code.components(handle), &handed(old)),
-            (Answer::Whole(name), &Expression::Math { arg, .. }) => {
+            (Answer::Sized(name), &Expression::Math { arg, .. }) => {
                 let arguments = handed(old).iter().map(|argument| self.map[argument]).collect();
-                self.call(out, &self.code.whole(name, arg), arguments)
+                self.call(out, &self.code.sized(name, arg), arguments)
             }
             (Answer::Named(name), _) => {
                 let arguments = handed(old).iter().map(|argument| self.map[argument]).collect();
@@ -547,12 +652,66 @@ impl Body<'_, '_> {
                 out.push(Statement::Break, span);
             } else if let Statement::Atomic { pointer, fun, value, result } = statement {
                 self.atomic(&mut out, self.map[pointer], fun, self.map[value], *result);
+            } else if let Statement::Call { function, arguments, result } = statement {
+                self.called(&mut out, *function, arguments, *result);
             } else {
                 let made = self.statement(statement);
                 out.push(made, span);
             }
         }
         out
+    }
+
+    /// A call. What it is handed a pointer to is a variable of the caller's or
+    /// of its own caller's, the whole of it and once: anything else — a part
+    /// of one, one of the invocation's (`var<private>`), one it is handed twice
+    /// — goes in and comes back through a variable of its own.
+    ///
+    /// 🚨naga writes no SPIR-V for a pointer into a part of a variable: it
+    /// panics, so a plugin that opened on D3D12 and Metal did not on Vulkan
+    /// (2026-12-30, 검증/메인PC on a Galaxy Tab S9 Ultra; naga 30.0.1's
+    /// back/spv/block.rs has a call's pointers cached, which only a whole one
+    /// is). And where two ways lead to one variable, HLSL copies each in and
+    /// out as this does and the others do not, which WGSL has as an error and
+    /// naga lets by: copied here, it is one answer.
+    fn called(
+        &mut self,
+        out: &mut Block,
+        function: Handle<Function>,
+        arguments: &[Handle<Expression>],
+        result: Option<Handle<Expression>>,
+    ) {
+        let module = self.code.module;
+        let mut handed = Vec::with_capacity(arguments.len());
+        let mut back = Vec::new();
+        for (at, argument) in arguments.iter().enumerate() {
+            let made = self.map[argument];
+            let ty = module.functions[function].arguments[at].ty;
+            let given = match module.types[ty].inner {
+                TypeInner::Pointer { base, .. } if !self.code.is_handed_alone(at, arguments) => {
+                    let own = LocalVariable { name: None, ty: base, init: None };
+                    let own = self.variables.append(own, Span::default());
+                    let own = self.put(Expression::LocalVariable(own));
+                    self.copy(out, made, own);
+                    back.push((own, made));
+                    own
+                }
+                _ => made,
+            };
+            handed.push(given);
+        }
+        let function = self.turn.moved[&function];
+        let result = result.map(|old| self.given(old, Expression::CallResult(function)));
+        out.push(Statement::Call { function, arguments: handed, result }, Span::default());
+        back.into_iter().for_each(|(own, from)| self.copy(out, own, from));
+    }
+
+    /// What stands where `from` points, put where `to` does.
+    fn copy(&mut self, out: &mut Block, from: Handle<Expression>, to: Handle<Expression>) {
+        self.emitter.start(&self.made);
+        let value = self.put(Expression::Load { pointer: from });
+        self.flush(out);
+        out.push(Statement::Store { pointer: to, value }, Span::default());
     }
 
     /// An atomic, and what it gives: the two of one that compares put
@@ -605,12 +764,6 @@ impl Body<'_, '_> {
             }
             Statement::Return { value } => Statement::Return { value: value.map(|value| self.map[&value]) },
             Statement::Store { pointer, value } => Statement::Store { pointer: at(self, pointer), value: at(self, value) },
-            Statement::Call { function, arguments, result } => {
-                let function = self.turn.moved[function];
-                let arguments = arguments.iter().map(|argument| self.map[argument]).collect();
-                let result = result.map(|old| self.given(old, Expression::CallResult(function)));
-                Statement::Call { function, arguments, result }
-            }
             Statement::WorkGroupUniformLoad { pointer, result } => {
                 let pointer = at(self, pointer);
                 let result = self.given(*result, self.code.function.expressions[*result].clone());

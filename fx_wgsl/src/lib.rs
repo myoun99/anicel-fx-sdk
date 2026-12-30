@@ -137,7 +137,7 @@ pub struct Loop {
 }
 
 /// An opened plugin: its source as the device compiles it, and the
-/// counted module the CPU runs, its floats answered alike in both.
+/// counted module the CPU runs, answered alike in both.
 pub struct Kernel {
     source: String,
     module: naga::Module,
@@ -174,9 +174,9 @@ impl Kernel {
     }
 
     /// The WGSL the device compiles — the plugin with its charges, or with
-    /// none where it was opened not to be cut ([`open_uncut`]), then the
-    /// prelude. Of a plugin that holds a float, that with each operation on
-    /// one put through the host's (same.rs), as naga writes it.
+    /// none where it was opened not to be cut ([`open_uncut`]), then what it
+    /// calls of the prelude's —, what a device may answer its own way put
+    /// through the host's (same.rs), as naga writes it.
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -288,9 +288,9 @@ fn opened(written: &str, cut: bool) -> Result<Kernel, Refusal> {
     let (late, stay) = same::put_off(plugin, &found.folded);
     stay.into_iter().for_each(|offset| found.stays_folded(offset));
     let plugin = &*late;
-    let shares = !group::shared_of(&module, plugin).is_empty();
-    let answers = Answers { floats: found.floats, switches: shares && same::chooses(&module) };
-    let (module, info) = if answers.floats { read(&answers.after(plugin), plugin)? } else { (module, info) };
+    let answers = Answers { floats: found.floats, wholes: same::wholes(&module, &info) };
+    let more = answers.floats || answers.wholes;
+    let (module, info) = if more { read(&answers.after(plugin), plugin)? } else { (module, info) };
     let (counted, loops) = count::count(&module, &info, plugin, true);
     let (counted, counted_module, counted_info) = answers.reread(counted)?;
     let straight = count::straight(&counted_module, &counted_info);
@@ -312,25 +312,25 @@ fn opened(written: &str, cut: bool) -> Result<Kernel, Refusal> {
         asks: group::asks(&module, &module.entry_points[0], plugin),
         cut,
         moment: MOMENT.iter().any(|name| called(name)),
-        shares,
+        shares: !group::shared_of(&module, plugin).is_empty(),
         floats: found.floats,
     })
 }
 
-/// What of a plugin the host answers itself (same.rs), so that every device
-/// draws it alike.
+/// Which of the host's answers a plugin asks for (same.rs), so that every
+/// device draws it alike: those to its floats, and to whole numbers.
 #[derive(Clone, Copy)]
 struct Answers {
     floats: bool,
-    switches: bool,
+    wholes: bool,
 }
 
 impl Answers {
-    /// `plugin`'s text with the host's after it: the answers to its floats
-    /// too where it holds one.
+    /// `plugin`'s text with the host's after it, and the answers it asks for.
     fn after(self, plugin: &str) -> String {
-        let library = if self.floats { same::LIBRARY } else { "" };
-        format!("{plugin}\n{PRELUDE}{library}")
+        let floats = if self.floats { same::LIBRARY } else { "" };
+        let wholes = if self.wholes { same::WHOLES } else { "" };
+        format!("{plugin}\n{PRELUDE}{floats}{wholes}")
     }
 
     /// The host's edit of a plugin's text, read again.
@@ -341,16 +341,13 @@ impl Answers {
     }
 
     /// The `source` the device is given and the `module` the CPU runs, both
-    /// answered: as they are where the host answers nothing of them.
+    /// answered.
     fn given(
         self,
         source: String,
         module: naga::Module,
         info: ModuleInfo,
     ) -> Result<(String, naga::Module, ModuleInfo), Refusal> {
-        if !self.floats && !self.switches {
-            return Ok((source, module, info));
-        }
         let made = |made: naga::Module| {
             let info = validated(&made, Capabilities::empty());
             let info = info.map_err(|error| broke(Refusal::nowhere(error.as_inner().to_string())))?;

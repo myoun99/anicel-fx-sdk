@@ -11,18 +11,11 @@
 //! that is ours to rely on.
 
 use naga::{
-    BinaryOperator, Block, Expression, Handle, Literal, LocalVariable, Module, Scalar, Span, Statement, SwitchCase,
-    SwitchValue, TypeInner,
+    BinaryOperator, Block, Expression, Handle, Literal, LocalVariable, Scalar, Span, Statement, SwitchCase, SwitchValue,
+    TypeInner,
 };
 
 use super::Body;
-
-/// Whether any of `module`'s functions holds a `switch`.
-pub(crate) fn chooses(module: &Module) -> bool {
-    let functions = module.functions.iter().map(|(_, function)| function);
-    let mut all = functions.chain(module.entry_points.iter().map(|entry| &entry.function));
-    all.any(|function| crate::walk::holds(&function.body, &|statement| matches!(statement, Statement::Switch { .. })))
-}
 
 impl Body<'_, '_> {
     /// Writes `truth` where `told` points.

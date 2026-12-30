@@ -6,6 +6,7 @@
 use crate::answer::held;
 use crate::same::LIBRARY;
 use crate::{Frame, Kernel, open, open_uncut};
+use naga::back::{hlsl, msl, spv};
 
 const ACROSS: i32 = 64;
 
@@ -26,11 +27,21 @@ fn anicel_reach() -> u32 {{ return 0u; }}
 }
 
 /// `source` opened, and what a device is given of it read as the device
-/// reads it.
-fn opened(source: &str) -> Kernel {
+/// reads it and written as each platform's driver is given it.
+///
+/// 🚨naga took what its SPIR-V writer panics at, so a plugin that opened on
+/// every machine here did not on a tablet ([`crate::same`]'s `called`).
+pub(crate) fn opened(source: &str) -> Kernel {
     let kernel = open(source).unwrap_or_else(|refusal| panic!("refused: {refusal}\n{source}"));
     let given = naga::front::wgsl::parse_str(kernel.source()).unwrap_or_else(|error| panic!("{}", error.emit_to_string(kernel.source())));
-    crate::validated(&given, naga::valid::Capabilities::empty()).unwrap_or_else(|error| panic!("{}", error.emit_to_string(kernel.source())));
+    let info = crate::validated(&given, naga::valid::Capabilities::empty()).unwrap_or_else(|error| panic!("{}", error.emit_to_string(kernel.source())));
+    spv::write_vec(&given, &info, &Default::default(), None).unwrap_or_else(|error| panic!("Vulkan: {error}\n{source}"));
+    let metal = msl::Options { lang_version: (2, 4), ..Default::default() };
+    msl::write_string(&given, &info, &metal, &Default::default()).unwrap_or_else(|error| panic!("Metal: {error}\n{source}"));
+    let (options, whole) = (hlsl::Options { shader_model: hlsl::ShaderModel::V6_0, ..Default::default() }, Default::default());
+    let mut written = String::new();
+    let mut writer = hlsl::Writer::new(&mut written, &options, &whole);
+    writer.write(&given, &info, None).unwrap_or_else(|error| panic!("D3D12: {error}\n{source}"));
     kernel
 }
 
@@ -522,10 +533,10 @@ fn drop_of(x: f32) -> Drop { return Drop(vec2(x, x + 1.0), array(x, x * 2.0, x *
 }
 
 #[test]
-fn a_plugin_with_no_float_is_given_as_it_was_written() {
-    let kernel = opened(crate::sources::BLUR.wgsl);
-    assert!(kernel.source().ends_with(crate::PRELUDE), "the plugin, then the prelude");
-    assert!(!kernel.source().contains("anicel_host_left_"));
+fn a_plugin_that_asks_for_no_answer_is_given_none() {
+    let kernel = opened(crate::sources::INVERT.wgsl);
+    let source = kernel.source();
+    assert!(["left_", "light_", "same_", "whole_"].iter().all(|begins| !source.contains(&format!("anicel_host_{begins}"))));
 }
 
 #[test]
@@ -759,12 +770,217 @@ fn a_switch_over_a_groups_memory_is_taken_apart_and_goes_the_same_ways() {
             assert_eq!(drawn, if returns { 7 } else { r }, "{ways} at {i}");
         }
     }
-    // One that chooses by no shared memory is given as it is written.
-    let own = "fn anicel_reach() -> u32 { return 0u; }
-@compute @workgroup_size(8, 8)
-fn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) {
-  switch at.x { case 1u: { anicel_out(1u); } default: { } }
 }
+
+/// Pairs of whole numbers of every size, those that stand at an edge first:
+/// nothing, one, the largest, the least and what is a last place from a
+/// multiple.
+fn every_pair() -> Vec<[u32; 2]> {
+    let edges = [0, 1, 2, 3, 7, 255, 0xffff, 1 << 24, (1 << 24) + 1, 0x7fff_ffff, 0x8000_0000, 0x8000_0001, u32::MAX - 1, u32::MAX];
+    let edges = edges.into_iter().flat_map(|a| edges.map(|b| [a, b]));
+    let words: Vec<u32> = thrown(3 * 2000).collect();
+    let any = words.chunks_exact(3).enumerate().flat_map(|(at, of)| {
+        let by = of[1] >> [0, 8, 16, 24][at % 4];
+        // A multiple as large as there is, and the last before it.
+        let whole = by.wrapping_mul(u32::MAX.checked_div(by).unwrap_or(0));
+        [[of[0] >> (at % 29), by], [whole, by], [whole.wrapping_sub(1), by]]
+    });
+    let mut pairs: Vec<_> = edges.chain(any).collect();
+    pairs.truncate(pairs.len() / ACROSS as usize * ACROSS as usize);
+    pairs
+}
+
+/// `made`, of the words `p` and `q` and of `s` and `t`, the same signed.
+fn divided(made: &str, pairs: &[[u32; 2]]) -> Vec<u32> {
+    drawn_of(&divides(made), pairs)
+}
+
+fn divides(made: &str) -> String {
+    let words = "let here = anicel_here(); let p = anicel_row(0, here.x, here.y); let q = anicel_row(1, here.x, here.y);";
+    format!(
+        "@compute @workgroup_size(16, 16)\nfn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) {{\n  \
+         {words} let s = bitcast<i32>(p); let t = bitcast<i32>(q);\n  {made}\n}}\n\
+         fn anicel_reach() -> u32 {{ return 0u; }}\n"
+    )
+}
+
+/// 🚨A device may divide whole numbers wrongly (whole.wgsl), so none is left
+/// to: a quotient and a remainder are WGSL's, however they are written.
+#[test]
+fn whole_numbers_divide_right_with_no_division_of_the_devices() {
+    let pairs = every_pair();
+    let by = |b: u32| b.max(1);
+    let by_signed = |b: u32| if b == 0 { 1 } else { b as i32 };
+    let over = move |a: u32, b: u32| a / by(b);
+    let rest = move |a: u32, b: u32| a % by(b);
+    let over_signed = move |a: u32, b: u32| (a as i32).wrapping_div(by_signed(b)) as u32;
+    let rest_signed = move |a: u32, b: u32| (a as i32).wrapping_rem(by_signed(b)) as u32;
+    let cases: [(&str, &dyn Fn(u32, u32) -> u32); 11] = [
+        ("anicel_out(p / q);", &over),
+        ("anicel_out(p % q);", &rest),
+        ("anicel_out(bitcast<u32>(s / t));", &over_signed),
+        ("anicel_out(bitcast<u32>(s % t));", &rest_signed),
+        ("anicel_out(p / 3u);", &|a, _| a / 3),
+        ("anicel_out(p % 200001u);", &|a, _| a % 200_001),
+        ("anicel_out(bitcast<u32>(s / -7));", &|a, _| (a as i32 / -7) as u32),
+        ("anicel_out(bitcast<u32>(s % 4));", &|a, _| (a as i32 % 4) as u32),
+        ("let v = vec3<u32>(p, q, 9u) / q; anicel_out(v.x ^ v.z);", &|a, b| over(a, b) ^ over(9, b)),
+        ("var v = vec2<i32>(s, t); v %= vec2<i32>(t, 5); anicel_out(bitcast<u32>(v.x ^ v.y));", &|a, b| {
+            rest_signed(a, b) ^ rest_signed(b, 5)
+        }),
+        ("var on = p; on /= q; anicel_out(on);", &over),
+    ];
+    for (made, right) in cases {
+        let kernel = opened(&divides(made));
+        let render = kernel.source().split("fn anicel_render(").nth(1).expect("the render");
+        assert!(!render.contains(" / ") && !render.contains(" % "), "{render}");
+        assert!(!kernel.source().contains("anicel_host_left_held1"), "the floats' answers stay out of one with none");
+        assert!(!kernel.holds_floats() && kernel.needs() == crate::Anicel::FIRST, "{made}: one of whole numbers still");
+        for (&[a, b], drawn) in pairs.iter().zip(divided(made, &pairs)) {
+            assert_eq!(drawn, right(a, b), "{made} of {a} and {b}");
+        }
+    }
+}
+
+/// The answer stands on no device's quotient: a guess four last places to
+/// either side is put right all the same.
+#[test]
+fn a_whole_quotient_comes_right_from_a_guess_that_is_off() {
+    let pairs = every_pair();
+    for off in ["0.9999995", "1.0000005"] {
+        let library = crate::same::WHOLES.replace("0.999998 / f32(by)", &format!("0.999998 / f32(by) * {off}"));
+        assert_ne!(library, crate::same::WHOLES, "LIVENESS — the guess stands elsewhere now");
+        let written = divides("let parts = anicel_host_left_parts(p, q); anicel_out(parts.x * 31u ^ parts.y);");
+        // Its own zero, as the copy's floats are held by the floats' answers
+        // as it is opened.
+        let own = |text: &str| text.replace("anicel_host_frame.spare", "0u").replace("anicel_host_", "own_");
+        let written = own(&library) + &own(&written);
+        for (&[a, b], drawn) in pairs.iter().zip(drawn_of(&written, &pairs)) {
+            let by = b.max(1);
+            assert_eq!(drawn, (a / by).wrapping_mul(31) ^ (a % by), "{a} and {b}, {off}");
+        }
+    }
+}
+
+fn drawn_of(source: &str, pairs: &[[u32; 2]]) -> Vec<u32> {
+    let numbers: Vec<_> = pairs.iter().map(|pair| [f32::from_bits(pair[0]), f32::from_bits(pair[1]), 0.0]).collect();
+    drawn(source, &numbers).into_iter().map(f32::to_bits).collect()
+}
+
+/// What the render of the plugin that writes `made` ([`divides`]) is given.
+fn render_of(made: &str) -> String {
+    let source = format!("const SIXTY_FOUR = 64u;\nconst BY = vec2<u32>(24u, 8u);\n{}", divides(&format!("anicel_out({made});")));
+    opened(&source).source().split("fn anicel_render(").nth(1).expect("the render").to_string()
+}
+
+#[test]
+fn a_shift_or_a_mask_by_another_name_is_left_as_it_is_written() {
+    for made in [
+        "p / 64u",
+        "p % 64u",
+        "(vec2<u32>(p) / 64u).y",
+        "p / SIXTY_FOUR",
+        "p * 64u",
+        "SIXTY_FOUR * p",
+        "(vec2(p, q) * vec2(2u, 0u)).x",
+        "bitcast<u32>(s * -2147483648)",
+        "dot(vec2(p, q), vec2(1u, 256u))",
+    ] {
+        let render = render_of(made);
+        assert!(!render.contains("anicel_host_whole_") && !render.contains('^'), "{made}: {render}");
+    }
+}
+
+/// 🚨A device may have a product wrong whose one side its compiler knows
+/// (whole.wgsl): it is given none — the side the text says the sooner, for
+/// that costs nothing —, nor a `countLeadingZeros` that may be of nothing.
+#[test]
+fn a_product_of_whole_numbers_has_a_side_no_compiler_knows() {
+    for (made, hidden) in [
+        ("((p & 255u) * 24u) >> 8u", "(24u ^ "),
+        ("(24u * (p & 255u)) >> 8u", "(24u ^ "),
+        ("bitcast<u32>(s * -3)", "(-3i ^ "),
+        ("(vec2(p, q) * BY).x", "(BY ^ vec2("),
+        ("(vec2(p, q) * 3u).x", "3u"),
+        ("dot(vec2(3u, 5u), vec2(p, q))", "(vec2<u32>(3u, 5u) ^ vec2("),
+    ] {
+        let render = render_of(made);
+        assert!(render.contains(hidden) && render.contains('^'), "{made}: {render}");
+    }
+    let pairs = every_pair();
+    let cases: [(&str, &dyn Fn(u32, u32) -> u32); 12] = [
+        ("((p & 255u) * 24u) >> 8u", &|a, _| (a & 255) * 24 >> 8),
+        ("p * q", &|a, b| a.wrapping_mul(b)),
+        ("p * p", &|a, _| a.wrapping_mul(a)),
+        ("bitcast<u32>(s * -3)", &|a, _| a.wrapping_mul(-3i32 as u32)),
+        ("(vec2(p, q) * BY).x", &|a, _| a.wrapping_mul(24)),
+        ("(q * vec3(p, 1u, 2u)).x", &|a, b| a.wrapping_mul(b)),
+        // Shifted down: the product is, and not the number (whole.wgsl).
+        ("(p * 5u) >> 1u", &|a, _| a.wrapping_mul(5) >> 1),
+        ("bitcast<u32>((s * -9) >> 1u)", &|a, _| ((a as i32).wrapping_mul(-9) >> 1) as u32),
+        ("((p * 3u * q) >> 1u) >> (p & 1u)", &|a, b| (a.wrapping_mul(3).wrapping_mul(b) >> 1) >> (a & 1)),
+        ("dot(vec3(54u, 183u, 19u), vec3(p, q, 1u)) >> 8u", &|a, b| {
+            a.wrapping_mul(54).wrapping_add(b.wrapping_mul(183)).wrapping_add(19) >> 8
+        }),
+        ("countLeadingZeros(p) * 33u + countLeadingZeros(p & 1u)", &|a, _| {
+            a.leading_zeros() * 33 + (a & 1).leading_zeros()
+        }),
+        ("bitcast<u32>(countLeadingZeros(vec2(s, t)).y)", &|_, b| b.leading_zeros()),
+    ];
+    for (made, right) in cases {
+        let source = format!("const BY = vec2<u32>(24u, 8u);\n{}", divides(&format!("anicel_out({made});")));
+        let given = opened(&source).source().to_string();
+        assert!(given.lines().filter(|line| line.contains("countLeadingZeros(")).all(|line| line.contains("| 1")), "{given}");
+        for (&[a, b], drawn) in pairs.iter().zip(drawn_of(&source, &pairs)) {
+            assert_eq!(drawn, right(a, b), "{made} of {a} and {b}");
+        }
+    }
+}
+
+/// What a function is handed a pointer to is a variable of its caller's own,
+/// whole and once, whatever the plugin hands it: a part, the invocation's or
+/// one twice goes in and comes back by a copy. [`opened`] writes each for
+/// Vulkan, where naga panics at a pointer into a part.
+#[test]
+fn a_function_is_handed_a_whole_variable_of_its_callers_own() {
+    let extra = "
+struct Pair { at: u32, row: array<u32, 3> }
+var<private> last: Pair;
+var<private> sum: u32;
+fn grown(x: ptr<function, u32>) -> u32 { let was = *x; *x += 3u; return was; }
+fn grown_last(x: ptr<private, u32>) { *x += 5u; }
+fn on(x: ptr<function, u32>) { _ = grown(x); }
+fn both(x: ptr<function, u32>, y: ptr<function, u32>) { *x += 1u; *y += 10u; }
+fn turned(p: ptr<function, Pair>, k: u32) { on(&(*p).row[k % 3u]); both(&(*p).row[0], &(*p).row[2]); (*p).at ^= k; }
 ";
-    assert!(opened(own).source().starts_with("fn anicel_reach() -> u32 { return 0u; }\n@compute"));
+    let pairs = every_pair();
+    let cases: [(&str, bool, &dyn Fn(u32, u32) -> u32); 7] = [
+        ("var own = p; let was = grown(&own); anicel_out(own ^ was);", false, &|a, _| a.wrapping_add(3) ^ a),
+        ("var row = array(p, q, 7u); _ = grown(&row[q % 3u]); anicel_out(row[0] ^ row[1] ^ row[2]);", true, &|a, b| {
+            let mut row = [a, b, 7];
+            row[(b % 3) as usize] = row[(b % 3) as usize].wrapping_add(3);
+            row[0] ^ row[1] ^ row[2]
+        }),
+        ("last.row[1] = p; grown_last(&last.row[1]); anicel_out(last.row[1] + last.at);", true, &|a, _| a.wrapping_add(5)),
+        ("sum = p; grown_last(&sum); grown_last(&sum); anicel_out(sum);", true, &|a, _| a.wrapping_add(10)),
+        ("var pair = Pair(p, array(1u, 2u, q)); turned(&pair, p); anicel_out(pair.at + pair.row[p % 3u]);", false, &|a, b| {
+            let mut row = [1, 2, b];
+            row[(a % 3) as usize] = row[(a % 3) as usize].wrapping_add(3);
+            row[(a % 3) as usize].wrapping_add([1, 0, 10][(a % 3) as usize])
+        }),
+        // The second is what comes back last.
+        ("var own = p; both(&own, &own); anicel_out(own);", true, &|a, _| a.wrapping_add(10)),
+        ("var a = p; var b = q; both(&a, &b); anicel_out(a ^ b);", false, &|a, b| a.wrapping_add(1) ^ b.wrapping_add(10)),
+    ];
+    for (made, copies, right) in cases {
+        let source = extra.to_string() + &divides(made);
+        let given = opened(&source).source().to_string();
+        assert!(!given.contains("ptr<private"), "{given}");
+        // A copy is a variable more than the plugin's own.
+        let render = given.split("fn anicel_render(").nth(1).expect("the render");
+        assert_eq!(render.matches("    var ").count() > made.matches("var ").count(), copies, "{made}: {render}");
+        for (&[a, b], drawn) in pairs.iter().zip(drawn_of(&source, &pairs)) {
+            assert_eq!(drawn, right(a, b), "{made} of {a} and {b}");
+        }
+    }
 }
