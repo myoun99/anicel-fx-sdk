@@ -14,7 +14,7 @@ publish = false
 [dependencies]
 # The engine's own naga (wgpu 30's, already in the lock): the plugin is read
 # by the same parser and validator the device compiles it with.
-naga = { version = "=30.0.1", features = ["wgsl-in"] }
+naga = { version = "=30.0.1", features = ["wgsl-in", "wgsl-out"] }
 
 [features]
 # The SDK's plugins as source (src/sources.rs), for a host's tests that open

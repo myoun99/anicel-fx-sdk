@@ -12,8 +12,10 @@
 //! proc/index.rs names that form; the device's run holds the GPU to it).
 //! It runs what every device answers alike ([`Kernel::differs`]): the
 //! reach and the spend of any plugin, which are integers alone, and the
-//! render of one with no line that may differ. ⛔No floats here: a picture
-//! of them would be one more device's, and a reference to none.
+//! render of one with no line that may differ. Its floats come to it
+//! answered (same.rs): a sum, a product or a quotient is the nearest float
+//! here as on the device, a root this machine's guess, put right as a
+//! device's is — and no other builtin of floats is left to run.
 //!
 //! A group runs as the device runs it: each invocation on a thread of its
 //! own, the group's shared memory zeroed before it starts (Q6 ⓒ), and the
@@ -154,11 +156,12 @@ fn vector(components: [u32; 3]) -> Val {
 }
 
 /// A value: a scalar, or the components of a vector, array or struct.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Val {
     Bool(bool),
     I32(i32),
     U32(u32),
+    F32(f32),
     Comp(Vec<Val>),
 }
 
@@ -429,8 +432,6 @@ impl<'w, 'm> Machine<'w, 'm> {
             locals: Vec::new(),
             constants: vec![None; module.global_expressions.len()],
         };
-        // What the run comes to alone: another of the plugin's may hold a
-        // float, which the CPU makes none of.
         for (handle, global) in module.global_variables.iter().filter(|(handle, _)| !world.uses[*handle].is_empty()) {
             if matches!(world.homes[handle.index()], Home::Private) {
                 let start = match global.init {
@@ -661,7 +662,7 @@ impl<'w, 'm> Machine<'w, 'm> {
                     [Some(arg), arg1, arg2, arg3].into_iter().flatten().map(|a| val(self, act, a)).collect();
                 math(fun, &args)
             }
-            Expression::As { expr, kind, .. } => cast(&val(self, act, expr), kind),
+            Expression::As { expr, kind, convert } => cast(&val(self, act, expr), kind, convert.is_some()),
             Expression::CallResult(_) | Expression::AtomicResult { .. } | Expression::WorkGroupUniformLoadResult { .. } => {
                 unreachable!("a result is set by its statement before it is read")
             }
@@ -792,12 +793,17 @@ fn typed(module: &Module, ty: Handle<naga::Type>, words: &mut std::iter::Peekabl
             ScalarKind::Sint => Val::I32(word as i32),
             ScalarKind::Uint => Val::U32(word),
             ScalarKind::Bool => Val::Bool(word != 0),
+            ScalarKind::Float => Val::F32(f32::from_bits(word)),
             other => unreachable!("the check refuses {other:?}"),
         }
     };
     match module.types[ty].inner {
         TypeInner::Scalar(s) | TypeInner::Atomic(s) => scalar(s.kind),
         TypeInner::Vector { size, scalar: s } => Val::Comp((0..size as usize).map(|_| scalar(s.kind)).collect()),
+        TypeInner::Matrix { columns, rows, scalar: s } => {
+            let mut column = || Val::Comp((0..rows as usize).map(|_| scalar(s.kind)).collect());
+            Val::Comp((0..columns as usize).map(|_| column()).collect())
+        }
         TypeInner::Array { base, size: ArraySize::Constant(count), .. } => {
             Val::Comp((0..count.get()).map(|_| typed(module, base, words)).collect())
         }
@@ -819,6 +825,7 @@ fn literal_val(literal: Literal) -> Val {
         Literal::U32(v) => Val::U32(v),
         Literal::Bool(v) => Val::Bool(v),
         Literal::AbstractInt(v) => Val::I32(v as i32),
+        Literal::F32(v) => Val::F32(v),
         other => unreachable!("the check refuses {other:?}"),
     }
 }
@@ -873,6 +880,13 @@ pub(crate) fn binary(op: BinaryOperator, a: &Val, b: &Val) -> Val {
             B::ShiftRight => Val::I32(a >> (b & 31)),
             other => unreachable!("i32 {other:?} u32"),
         },
+        (Val::F32(a), Val::F32(b)) => match op {
+            B::Add => Val::F32(a + b),
+            B::Subtract => Val::F32(a - b),
+            B::Multiply => Val::F32(a * b),
+            B::Divide => Val::F32(a / b),
+            _ => compare(op, a.partial_cmp(&b).expect("a float held is a number")),
+        },
         (Val::Bool(a), Val::Bool(b)) => Val::Bool(match op {
             B::And | B::LogicalAnd => a && b,
             B::InclusiveOr | B::LogicalOr => a || b,
@@ -900,6 +914,7 @@ fn compare(op: BinaryOperator, order: std::cmp::Ordering) -> Val {
 fn unary(op: UnaryOperator, a: &Val) -> Val {
     map(a, &|a| match (op, a.clone()) {
         (UnaryOperator::Negate, Val::I32(a)) => Val::I32(a.wrapping_neg()),
+        (UnaryOperator::Negate, Val::F32(a)) => Val::F32(-a),
         (UnaryOperator::LogicalNot, Val::Bool(a)) => Val::Bool(!a),
         (UnaryOperator::BitwiseNot, Val::I32(a)) => Val::I32(!a),
         (UnaryOperator::BitwiseNot, Val::U32(a)) => Val::U32(!a),
@@ -922,19 +937,32 @@ fn select(condition: &Val, accept: &Val, reject: &Val) -> Val {
     }
 }
 
-fn cast(a: &Val, kind: ScalarKind) -> Val {
-    map(a, &|a| {
-        let bits = match *a {
-            Val::I32(v) => v as u32,
-            Val::U32(v) => v,
-            Val::Bool(v) => u32::from(v),
-            Val::Comp(_) => unreachable!("map reaches scalars"),
-        };
-        match kind {
-            ScalarKind::Sint => Val::I32(bits as i32),
-            ScalarKind::Uint => Val::U32(bits),
-            ScalarKind::Bool => Val::Bool(bits != 0),
-            other => unreachable!("the check refuses {other:?}"),
+/// `a` as `kind`: its value where it is `converted` — a float's toward zero,
+/// held to the floats that kind holds, as WGSL has it (naga's
+/// `min_max_float_representable_by`) —, and its bits otherwise.
+fn cast(a: &Val, kind: ScalarKind, converted: bool) -> Val {
+    map(a, &|a| match (a.clone(), kind) {
+        (Val::F32(v), ScalarKind::Sint) if converted => Val::I32(v.min(2_147_483_520.0) as i32),
+        (Val::F32(v), ScalarKind::Uint) if converted => Val::U32(v.min(4_294_967_040.0) as u32),
+        (Val::F32(v), ScalarKind::Bool) => Val::Bool(v != 0.0),
+        (Val::I32(v), ScalarKind::Float) if converted => Val::F32(v as f32),
+        (Val::U32(v), ScalarKind::Float) if converted => Val::F32(v as f32),
+        (Val::Bool(v), ScalarKind::Float) => Val::F32(f32::from(v)),
+        (v, kind) => {
+            let bits = match v {
+                Val::I32(v) => v as u32,
+                Val::U32(v) => v,
+                Val::F32(v) => v.to_bits(),
+                Val::Bool(v) => u32::from(v),
+                Val::Comp(_) => unreachable!("map reaches scalars"),
+            };
+            match kind {
+                ScalarKind::Sint => Val::I32(bits as i32),
+                ScalarKind::Uint => Val::U32(bits),
+                ScalarKind::Bool => Val::Bool(bits != 0),
+                ScalarKind::Float => Val::F32(f32::from_bits(bits)),
+                other => unreachable!("the check refuses {other:?}"),
+            }
         }
     })
 }
@@ -943,15 +971,31 @@ fn math2(fun: MathFunction, a: &Val, b: &Val) -> Val {
     math(fun, &[a.clone(), b.clone()])
 }
 
-/// The integer builtins (check.rs `INTEGER_MATHS`), as WGSL defines them.
+/// The integer builtins (check.rs `INTEGER_MATHS`) and what same.rs leaves of
+/// a float's, as WGSL defines them.
 fn math(fun: MathFunction, args: &[Val]) -> Val {
     use MathFunction as M;
     let a = &args[0];
     match fun {
         M::Abs => map(a, &|a| match *a {
             Val::I32(v) => Val::I32(v.wrapping_abs()),
+            Val::F32(v) => Val::F32(v.abs()),
             ref other => other.clone(),
         }),
+        M::Floor => of_floats(a, f32::floor),
+        M::Ceil => of_floats(a, f32::ceil),
+        M::Trunc => of_floats(a, f32::trunc),
+        M::Round => of_floats(a, f32::round_ties_even),
+        M::Sqrt => of_floats(a, f32::sqrt),
+        M::Saturate => of_floats(a, |v| v.clamp(0.0, 1.0)),
+        M::Step => zip(a, &args[1], &|edge, v| {
+            Val::F32(if matches!(binary(BinaryOperator::LessEqual, edge, v), Val::Bool(true)) { 1.0 } else { 0.0 })
+        }),
+        M::Transpose => {
+            let columns = a.parts();
+            let row = |at: usize| Val::Comp(columns.iter().map(|column| column.parts()[at].clone()).collect());
+            Val::Comp((0..columns[0].parts().len()).map(row).collect())
+        }
         M::Min | M::Max => zip(a, &args[1], &|a, b| {
             let less = matches!(binary(BinaryOperator::Less, a, b), Val::Bool(true));
             if less == (fun == M::Min) { a.clone() } else { b.clone() }
@@ -959,6 +1003,8 @@ fn math(fun: MathFunction, args: &[Val]) -> Val {
         M::Clamp => math2(M::Min, &math2(M::Max, a, &args[1]), &args[2]),
         M::Sign => map(a, &|a| match *a {
             Val::I32(v) => Val::I32(v.signum()),
+            Val::F32(v) if v == 0.0 => Val::F32(0.0),
+            Val::F32(v) => Val::F32(v.signum()),
             ref other => unreachable!("sign of {other:?}"),
         }),
         M::Dot => {
@@ -996,7 +1042,7 @@ fn math(fun: MathFunction, args: &[Val]) -> Val {
             let count = count.min(32 - offset);
             let mask = if count == 0 { 0 } else { (u32::MAX >> (32 - count)) << offset };
             zip(a, &args[1], &|e, new| {
-                let (e_bits, new_bits) = (cast(e, ScalarKind::Uint).index(), cast(new, ScalarKind::Uint).index());
+                let (e_bits, new_bits) = (e.index(), new.index());
                 let bits = (e_bits & !mask) | ((new_bits << offset) & mask);
                 match e {
                     Val::I32(_) => Val::I32(bits as i32),
@@ -1028,6 +1074,14 @@ fn math(fun: MathFunction, args: &[Val]) -> Val {
         }
         other => unreachable!("the check refuses {other:?}"),
     }
+}
+
+/// `f` of each float of `a`.
+fn of_floats(a: &Val, f: impl Fn(f32) -> f32) -> Val {
+    map(a, &|a| match *a {
+        Val::F32(v) => Val::F32(f(v)),
+        ref other => unreachable!("a float was expected, not {other:?}"),
+    })
 }
 
 /// `f` over the bits of an integer, keeping its type.

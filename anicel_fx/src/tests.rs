@@ -66,17 +66,21 @@ fn the_command_says_what_a_turn_of_each_loop_spends() {
 
 #[test]
 fn the_command_says_what_another_device_may_draw_otherwise() {
-    // Ripple is the one example that draws with floats: told of by the runs
-    // of lines that hold them, and of nothing else.
+    // Every example draws alike everywhere, Ripple with its floats too.
     for folder in examples() {
-        let name = folder.file_name().unwrap().to_string_lossy().into_owned();
-        let otherwise = said(&folder).unwrap().contains("may");
-        assert_eq!(otherwise, name == "ripple", "{name}");
+        assert!(!said(&folder).unwrap().contains("may"), "{}", folder.display());
     }
-    let ripple = said(&example("ripple")).unwrap();
-    let [first, floats] = ripple.lines().collect::<Vec<_>>()[..] else { panic!("two lines:\n{ripple}") };
-    assert!(first.ends_with("ok, for Anicel 1.0.2 and later"), "{first}");
-    assert!(floats.contains("plugin.wgsl:15, 17-21, 23-30: another device may draw it otherwise — a float"), "{floats}");
+    assert!(said(&example("ripple")).unwrap().ends_with("ok, for Anicel 1.0.2 and later"));
+    // The lines that hold one thing are told of in runs of them.
+    let room = room("otherwise");
+    let consts = "const a = sin(0.5);\nconst b = cos(0.5);\n\nconst c = exp(0.5);\n";
+    let source = "fn anicel_reach() -> u32 { return 0u; }\n@compute @workgroup_size(8, 8)\n\
+                  fn anicel_render(@builtin(global_invocation_id) at: vec3<u32>) { anicel_out(u32(a + b + c)); }\n";
+    std::fs::write(room.join(SOURCE), format!("{consts}{source}")).unwrap();
+    let told = said(&room).unwrap();
+    let floats = told.lines().nth(1).expect("a line of what may differ");
+    let why = "plugin.wgsl:1-2, 4: another device may draw it otherwise — worked out from numbers alone";
+    assert!(floats.contains(why), "{told}");
 }
 
 #[test]

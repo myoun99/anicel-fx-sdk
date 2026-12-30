@@ -68,7 +68,7 @@ fn pixel(r: u32, g: u32, b: u32, a: u32) -> u32 {
 }
 
 #[test]
-fn the_fixtures_open_and_all_but_the_float_draw_alike_on_every_device() {
+fn the_fixtures_open_and_draw_alike_on_every_device() {
     let fixtures = [
         ("invert", INVERT),
         ("endless", ENDLESS),
@@ -86,13 +86,14 @@ fn the_fixtures_open_and_all_but_the_float_draw_alike_on_every_device() {
         assert_eq!(kernel.differs(), [], "{name}");
         assert!(kernel.needs() <= Anicel(1, 0, 1), "{name}: an older Anicel reads it still");
     }
-    assert_eq!(told(FLOAT), [(5, "a float")]);
+    let float = opened(FLOAT);
+    assert_eq!((float.differs(), float.needs()), (&[][..], Anicel(1, 0, 2)), "a float is answered by the host");
 }
 
 /// The lines `source` is told of, each with the first words of why.
 fn told(source: &str) -> Vec<(u32, &'static str)> {
     let said = |why: &'static str| {
-        ["a float", "an atomic that swaps", "shared memory written past", "shared memory written and read"]
+        ["worked out from numbers alone", "an atomic that swaps", "shared memory written past", "shared memory written and read"]
             .into_iter()
             .find(|start| why.starts_with(start))
             .unwrap_or_else(|| panic!("a why of its own: {why}"))
@@ -767,36 +768,33 @@ fn a_refusal_names_the_plugins_line() {
 }
 
 #[test]
-fn a_float_is_told_of_at_each_line_that_makes_one() {
-    // 🗣️-Q15 「그리는 코드에서만 float 를 연다」. The render's body begins
-    // on line 4.
-    let float = |line: u32| (line, "a float");
+fn a_float_is_the_hosts_to_answer_however_one_is_written() {
+    // 🗣️-Q15 「그리는 코드에서만 float 를 연다」: the source the device is
+    // given has the host's answers, and needs the Anicel that has them.
     let cases = [
-        ("a literal", "let x = 1.5;", vec![float(4)]),
-        ("a conversion", "let x = u32(f32(at.x));", vec![float(4)]),
-        ("one the parser folds", "let x = countOneBits(u32(sqrt(4.0)));", vec![float(4)]),
-        ("a builtin on an integer", "let x = u32(sqrt(4));", vec![float(4)]),
-        ("a builtin past a comment", "let x = u32(sqrt /* ( */ (4));", vec![float(4)]),
-        ("an exponent", "let x = u32(1e3);", vec![float(4)]),
-        ("a matrix", "let m = mat2x2(1, 0, 0, 1);", vec![float(4)]),
-        ("one times itself", "var m = mat2x2(1, 0, 0, 1);\nlet n = m * m;", vec![float(4), float(5)]),
-        ("a variable of one, read on", "var x = 1.5;\nlet y = x;", vec![float(4)]),
-        ("two lines, one between", "let x = 1.5;\nlet y = 3u;\nlet z = x * 2;", vec![float(4), float(6)]),
-        ("a value of the host's", "let x =\nanicel_float(0, 0);", vec![float(5)]),
-        ("a read between pixels", "let x = pack4xU8(vec4<u32>(anicel_in_between(1, 2)));", vec![float(4)]),
-        ("none", "let x = 15u;", vec![]),
+        ("a literal", "let x = 1.5;", true),
+        ("a conversion", "let x = u32(f32(at.x));", true),
+        ("one the parser folds", "let x = countOneBits(u32(sqrt(4.0)));", true),
+        ("a builtin on an integer", "let x = u32(sqrt(4));", true),
+        ("a builtin past a comment", "let x = u32(sqrt /* ( */ (4));", true),
+        ("an exponent", "let x = u32(1e3);", true),
+        ("a matrix", "let m = mat2x2(1, 0, 0, 1);", true),
+        ("a value of the host's", "let x =\nanicel_float(0, 0);", true),
+        ("a read between pixels", "let x = pack4xU8(vec4<u32>(anicel_in_between(1, 2)));", true),
+        ("none", "let x = 15u;", false),
     ];
-    for (what, body, lines) in cases {
-        assert_eq!(told(&plugin("", body, "return 0u;")), lines, "{what}: {body}");
+    for (what, body, floats) in cases {
+        let kernel = opened(&plugin("", body, "return 0u;"));
+        assert_eq!(kernel.differs(), [], "{what}: {body}");
+        assert_eq!(kernel.needs(), if floats { Anicel(1, 0, 2) } else { Anicel(1, 0, 0) }, "{what}: {body}");
+        assert_eq!(kernel.source().ends_with(PRELUDE), !floats, "{what}: {body}");
+        assert_eq!(kernel.holds_floats(), floats, "{what}: {body}");
     }
-    let folded = plugin("const n = u32(sqrt(4.0));", "anicel_out(n);", "return 0u;");
-    assert_eq!(told(&folded), [float(1)], "a constant's own line");
 }
 
 #[test]
 fn a_reach_beside_floats_is_asked_all_the_same() {
-    // What the render keeps in floats is nothing the reach comes to: the
-    // CPU, which makes none, answers the reach without it.
+    // What the render keeps in floats is nothing the reach comes to.
     let kernel = opened(&plugin(
         "const FAR = 7u;\nvar<private> turned: mat2x2<f32>;\nvar<private> half = 0.5;\nvar<workgroup> sums: array<f32, 256>;\n\
          fn far() -> u32 { return FAR; }\nfn bent(x: f32) -> f32 { return sin(x) * half; }",
@@ -804,13 +802,21 @@ fn a_reach_beside_floats_is_asked_all_the_same() {
         "return far();",
     ));
     assert_eq!(reach_of(&kernel, &ask(&[], 1_000)), Ok(7));
-    assert!(!kernel.differs().is_empty());
 }
 
 #[test]
 #[should_panic(expected = "each device draws it its own way")]
-fn no_picture_of_the_cpus_is_one_of_floats() {
-    let _ = opened(FLOAT).render(&picture([1, 1], 0, &[0], &[], &[]), &mut [0]);
+fn no_picture_of_the_cpus_is_one_devices_own() {
+    let own = plugin("const n = u32(exp(1.5) * 9.0);", "anicel_out(n);", "return 0u;");
+    assert_eq!(told(&own), [(1, "worked out from numbers alone")], "a constant's own line");
+    let _ = opened(&own).render(&picture([1, 1], 0, &[0], &[], &[]), &mut [0]);
+}
+
+#[test]
+fn a_picture_of_floats_is_the_devices_and_the_cpus() {
+    let mut output = [0; 2];
+    opened(FLOAT).render(&picture([2, 1], 0, &[pixel(201, 7, 7, 7), pixel(3, 0, 0, 0)], &[], &[]), &mut output).expect("not cut");
+    assert_eq!(output, [100, 1], "half the red, the part past the point gone");
 }
 
 #[test]

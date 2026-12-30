@@ -143,21 +143,40 @@ Things every plugin meets:
 
 ### Alike on every device
 
-Four things may come out otherwise on another device. None of them stops a
-plugin; `anicel-fx check` names every line that holds one.
+Draw with floats as you would anywhere: Anicel works each sum, sine and power
+of yours out in one way of its own, so a picture drawn with them is the same
+to the last bit on every device. A quotient and a root are the nearest float
+there is; a division by a number you write, a sine, a logarithm and the rest
+are within a few last places of it, and an `exp`, a `pow`, a `sinh` or a
+`cosh` that comes to a very large or a very small one within 80. What is
+smaller than a device may keep (2.4e-38) is zero, and what is past the
+largest float is the largest: there is no `inf`, no `nan` and no `-0`. One
+over zero is the largest, zero over zero is zero, and so is the root of what
+is below it.
+
+It stands on one thing no graphics standard promises: that a device rounds a
+sum and a product to the nearest float. Every device we have met does. Anicel
+asks each one anyway, once a run, before it opens a plugin that holds floats,
+and opens none where the answer is another: it says so, and draws nothing
+wrong.
+
+It has its price: a plugin that does little but floats takes four to seven
+times as long as it would with the device's own. Integers cost nothing more —
+where a loop runs many times a pixel, as in a blur, add up in integers and
+make the sum a float once.
+
+Four things may come out otherwise on another device all the same. None of
+them stops a plugin; `anicel-fx check` names every line that holds one.
 
 | | Why | To stay alike |
 | --- | --- | --- |
-| Floats | Each device rounds them, and works out `sin`, `pow`, `sqrt` or a division, in a last place of its own. A pixel may come out one step (of 255) apart. | Draw in integers: a length in Q.16 or Q.8, a color in bytes, rounded by adding half before the shift. A product must fit 32 bits, so cut both factors first, as Shadow does. Iris has a sine in integers, from an angle in degrees. |
+| A sine, a power, a logarithm or the like of numbers alone, in a `const` | It is worked out before the plugin is run, by the maths of the machine it is opened on. | Say `let` in a function instead, or write the number it comes to. |
 | Shared memory written past the invocation's own cell | Where two invocations write one cell, the device picks which stays. | Write to the cell your own `local_invocation_index` names, or your `local_invocation_id` for each axis. |
 | Shared memory written and read, or written by two kinds of atomics, with no barrier between | The device picks which comes first. | Put a `workgroupBarrier` between: write, wait, read. Shared box blur does. |
 | An atomic that swaps (`atomicExchange`), or whose answer you read | The answer is the order the invocations came in. | Add, or take the least, the most, or a bit's and, or, xor, and read the total after a barrier. |
 
 The check is careful: it names what it cannot show to be alike, so a line it
-names may be alike all the same. A step of 255 in a blur or a warp is not
-seen; it matters where a picture is compared bit for bit, or where a plugin
-decides by a float — `if (x > 0.5)` may fall on either side. Round to an
-integer first and decide by that.
+names may be alike all the same.
 
 Arrays you index by a value that changes, kept in a function or in
 `var<private>`, are slow on many phones and tablets: a small one read a few

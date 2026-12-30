@@ -75,18 +75,19 @@ const INVOCATION_BUILTINS: [BuiltIn; 5] = [
     BuiltIn::NumWorkGroups,
 ];
 
-/// A line of the plugin's whose answer a device settles its own way, so
-/// that two may draw it otherwise — by a last bit, or by which of a group's
-/// invocations comes first.
+/// A line of the plugin's that a device answers its own way, so that two may
+/// draw it otherwise — by which of a group's invocations comes first, or by
+/// a last bit of a number worked out beforehand.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Differs {
     pub line: u32,
     pub why: &'static str,
 }
 
-/// Why a float may differ.
-pub(crate) const FLOATS: &str =
-    "a float: each device rounds it, and works out a sine, a root or a power, in a last place of its own";
+/// Why a builtin of numbers alone may differ where it is to be known before
+/// the plugin is run.
+const FOLDED: &str = "worked out from numbers alone before the plugin is run, in a last place of that device's own: \
+                      write the number it comes to, or a `let` in a function";
 
 /// What the check found of a plugin it lets through.
 pub(crate) struct Found<'a> {
@@ -94,6 +95,11 @@ pub(crate) struct Found<'a> {
     pub(crate) differs: Vec<Differs>,
     /// The first Anicel that reads what was found.
     pub(crate) since: Anicel,
+    /// Whether it holds a float, which the host answers itself (same.rs).
+    pub(crate) floats: bool,
+    /// Where each builtin naga worked out by the machine's maths is written
+    /// ([`BY_THE_MACHINE`]).
+    pub(crate) folded: Vec<usize>,
 }
 
 impl Found<'_> {
@@ -111,6 +117,17 @@ impl Found<'_> {
         if let Err(at) = self.differs.binary_search(&differs) {
             self.differs.insert(at, differs);
         }
+    }
+
+    /// Told that the plugin holds a float.
+    fn floats(&mut self) {
+        self.opened();
+        self.floats = true;
+    }
+
+    /// Told that the [`Found::folded`] at `offset` stays as it is worked out.
+    pub(crate) fn stays_folded(&mut self, offset: usize) {
+        self.differs(Span::new(offset as u32, offset as u32 + 1), FOLDED);
     }
 
     /// Told of something an Anicel before [`OPENED`] refused.
@@ -131,7 +148,7 @@ pub(crate) fn is_invocation(argument: &FunctionArgument) -> bool {
 
 pub(crate) fn check<'a>(module: &Module, info: &ModuleInfo, plugin: &'a str) -> Result<Found<'a>, Refusal> {
     let refuse = |span: Span, why: String| Err(Refusal::at(plugin, span, why));
-    let mut found = Found { plugin, differs: Vec::new(), since: Anicel::FIRST };
+    let mut found = Found { plugin, differs: Vec::new(), since: Anicel::FIRST, floats: false, folded: Vec::new() };
     names(module, plugin)?;
     for (handle, ty) in module.types.iter() {
         if let Some(why) = refused_type(&ty.inner) {
@@ -161,7 +178,7 @@ pub(crate) fn check<'a>(module: &Module, info: &ModuleInfo, plugin: &'a str) -> 
     if !matches!(answers(module, plugin, SPENDS), None | Some(Answer::Word)) {
         return Err(Refusal::nowhere("a plugin says what a pixel spends as `fn anicel_spends() -> u32`"));
     }
-    floats_in_text(plugin, &mut found)?;
+    floats_in_text(module, plugin, &mut found)?;
     let asked = asked_before_it_draws(module);
     for (handle, function) in module.functions.iter() {
         if is_plugins(module.functions.get_span(handle), plugin) {
@@ -244,16 +261,25 @@ const FLOAT_BUILTINS: &[&str] = &[
     "fwidthCoarse", "fwidthFine",
 ];
 
+/// Those of them that naga works out by the maths of the machine it runs on
+/// where it is handed numbers alone (its proc/constant_evaluator.rs): the
+/// rest are exact, or the nearest float.
+const BY_THE_MACHINE: &[&str] = &[
+    "acos", "acosh", "asin", "asinh", "atan", "atanh", "atan2", "cos", "cosh", "exp", "exp2", "log", "log2", "pow", "sin",
+    "sinh", "tan", "tanh",
+];
+
 /// Every float the text writes: naga folds a constant expression when it
 /// parses — `u32(sqrt(4.0))` reaches the IR as `2u` — and folds a float
 /// with the host's own maths, whose last place differs from OS to OS
 /// (`sin` · `pow` are the device's library, as native/audio's pins found;
 /// one_maths.rs). So a float literal, type or builtin call is found where it
 /// is written, folded or not: refused where the host asks before it draws —
-/// in [`REACH`], [`SPENDS`] or what they name, however far — and told of
-/// elsewhere. A builtin's name alone is none: WGSL lets a plugin name a
-/// value `round` or its own function `length`, and those make no float.
-fn floats_in_text(plugin: &str, found: &mut Found<'_>) -> Result<(), Refusal> {
+/// in [`REACH`], [`SPENDS`] or what they name, however far —, and kept
+/// elsewhere where that maths worked it out, no answer of same.rs's in it.
+/// A builtin's name alone is none: WGSL lets a plugin name a value `round`
+/// or its own function `length`, and those make no float.
+fn floats_in_text(module: &Module, plugin: &str, found: &mut Found<'_>) -> Result<(), Refusal> {
     let declared = crate::scan::declarations(plugin);
     let words = crate::scan::words(plugin);
     let named = |word: &str| declared.iter().position(|declaration| declaration.name == word);
@@ -275,15 +301,35 @@ fn floats_in_text(plugin: &str, found: &mut Found<'_>) -> Result<(), Refusal> {
     let written = words.iter().filter(|word| float_word(word)).map(|&(offset, word)| (offset, Some(word)));
     let mut floats: Vec<_> = literals.chain(written).collect();
     floats.sort_unstable();
+    let kept = builtins_kept(module);
     for (offset, word) in floats {
         let span = Span::new(offset as u32, offset as u32 + 1);
         if declared.iter().zip(&asked).any(|(declaration, asked)| *asked && declaration.range.contains(&offset)) {
             let what = word.map(|word| format!("`{word}` — ")).unwrap_or_default();
             return Err(Refusal::at(plugin, span, format!("{what}{ASKED_IN_INTEGERS}")));
         }
-        found.differs(span, FLOATS);
+        found.floats();
+        if word.is_some_and(|word| BY_THE_MACHINE.contains(&word)) && !kept.contains(&offset) {
+            found.folded.push(offset);
+        }
     }
     Ok(())
+}
+
+/// Where each builtin that is still called as the module is run is written:
+/// one that is not was folded into what it comes to.
+fn builtins_kept(module: &Module) -> HashSet<usize> {
+    let functions = module.functions.iter().map(|(_, function)| function);
+    let entries = module.entry_points.iter().map(|entry| &entry.function);
+    functions
+        .chain(entries)
+        .flat_map(|function| {
+            function.expressions.iter().filter_map(|(handle, expression)| match expression {
+                Expression::Math { .. } => function.expressions.get_span(handle).to_range().map(|written| written.start),
+                _ => None,
+            })
+        })
+        .collect()
 }
 
 /// Why a float is refused in what the host asks before it draws.
@@ -417,7 +463,7 @@ fn body(code: &Code<'_>, function: &Function, found: &mut Found<'_>) -> Result<(
         if is_float(ty) {
             match code.side {
                 Side::Asked => return refuse(ASKED_IN_INTEGERS.into()),
-                Side::Drawn => found.differs(span, FLOATS),
+                Side::Drawn => found.floats(),
             }
         }
         match *expression {

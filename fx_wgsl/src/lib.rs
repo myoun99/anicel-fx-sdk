@@ -33,10 +33,12 @@
 //! 만드는 사람이 고른다」): what a plugin draws with is its maker's — floats,
 //! a group's shared memory, barriers and atomics as WGSL has them — but for
 //! what would stop the app (group.rs ⓐ). ↩️The integer law held it all till
-//! 2.5.0 (gpu-int-spec-canvas). Where a line may be answered otherwise on
-//! another device, the check says which and why ([`Kernel::differs`]); a
-//! plugin with no such line draws the same picture on every one, and the
-//! CPU's run of it is the reference its GPU's is held to. What the host
+//! 2.5.0 (gpu-int-spec-canvas). A float is answered alike everywhere, each
+//! operation on one put through the host's own (same.rs). Where a line may be
+//! answered otherwise on another device, the check says which and why
+//! ([`Kernel::differs`]); a plugin with no such line draws the same picture
+//! on every one, and the CPU's run of it is the reference its GPU's is held
+//! to. What the host
 //! asks before it draws is integers still: the chain's plan is made of it,
 //! on the CPU, before anything is dispatched.
 //!
@@ -49,17 +51,21 @@
 const _CHECKOUT: Option<&str> = option_env!("QA_CHECKOUT");
 
 mod anicel;
+mod answer;
 mod check;
 mod count;
 mod frame;
 mod group;
 mod run;
+mod same;
 mod scan;
 mod uniform;
 mod walk;
 
 #[cfg(any(test, feature = "test-sources"))]
 pub mod sources;
+#[cfg(test)]
+mod same_tests;
 #[cfg(test)]
 mod tests;
 
@@ -131,7 +137,7 @@ pub struct Loop {
 }
 
 /// An opened plugin: its source as the device compiles it, and the
-/// counted module the CPU runs.
+/// counted module the CPU runs, its floats answered alike in both.
 pub struct Kernel {
     source: String,
     module: naga::Module,
@@ -149,6 +155,7 @@ pub struct Kernel {
     cut: bool,
     moment: bool,
     shares: bool,
+    floats: bool,
 }
 
 impl Kernel {
@@ -168,7 +175,8 @@ impl Kernel {
 
     /// The WGSL the device compiles — the plugin with its charges, or with
     /// none where it was opened not to be cut ([`open_uncut`]), then the
-    /// prelude.
+    /// prelude. Of a plugin that holds a float, that with each operation on
+    /// one put through the host's (same.rs), as naga writes it.
     pub fn source(&self) -> &str {
         &self.source
     }
@@ -219,6 +227,15 @@ impl Kernel {
         self.shares
     }
 
+    /// Whether the plugin holds a float. Each operation on one is answered
+    /// by the host's (same.rs), and those stand on a device's own sum and
+    /// product being the nearest float — which no specification says and
+    /// every device met does —, so the host asks its device that before it
+    /// draws with such a plugin.
+    pub fn holds_floats(&self) -> bool {
+        self.floats
+    }
+
     /// The counted module, validated.
     pub fn module(&self) -> &naga::Module {
         &self.module
@@ -263,28 +280,29 @@ fn opened(written: &str, cut: bool) -> Result<Kernel, Refusal> {
         let span = naga::Span::new(at as u32, at as u32 + 1);
         Refusal::at(written, span, "an `override` says what it is, `= …`: the host sets none")
     })?;
-    let whole = format!("{plugin}\n{PRELUDE}");
-    let (module, info) = read(&whole, plugin)?;
+    let (module, info) = read(&format!("{plugin}\n{PRELUDE}"), plugin)?;
     let mut found = check::check(&module, &info, plugin)?;
     if plugin != written {
         found.opened();
     }
-    let reread = |text: String| {
-        let text = format!("{text}\n{PRELUDE}");
-        let (module, info) = read(&text, &text)
-            .map_err(|refusal| Refusal::nowhere(format!("the host's counting broke the plugin: {refusal}")))?;
-        Ok((text, module, info))
-    };
+    let (late, stay) = same::put_off(plugin, &found.folded);
+    stay.into_iter().for_each(|offset| found.stays_folded(offset));
+    let plugin = &*late;
+    let shares = !group::shared_of(&module, plugin).is_empty();
+    let answers = Answers { floats: found.floats, switches: shares && same::chooses(&module) };
+    let (module, info) = if answers.floats { read(&answers.after(plugin), plugin)? } else { (module, info) };
     let (counted, loops) = count::count(&module, &info, plugin, true);
-    let (counted, counted_module, counted_info) = reread(counted)?;
-    let source = if cut { counted } else { reread(count::count(&module, &info, plugin, false).0)?.0 };
-    let render = &counted_module.entry_points[0].function;
+    let (counted, counted_module, counted_info) = answers.reread(counted)?;
+    let straight = count::straight(&counted_module, &counted_info);
+    let spends = count::loops(&counted_module, &counted_module.entry_points[0].function);
+    let source = if cut { counted } else { answers.reread(count::count(&module, &info, plugin, false).0)?.0 };
+    let (source, counted_module, counted_info) = answers.given(source, counted_module, counted_info)?;
     let called = |name: &str| calls(&module, plugin, &|called| called == name);
     let has = |name: &str| check::answers(&module, plugin, name).is_some();
     Ok(Kernel {
         source,
-        straight: count::straight(&counted_module, render),
-        spends: count::loops(&counted_module, render),
+        straight,
+        spends,
         module: counted_module,
         info: counted_info,
         loops,
@@ -294,8 +312,61 @@ fn opened(written: &str, cut: bool) -> Result<Kernel, Refusal> {
         asks: group::asks(&module, &module.entry_points[0], plugin),
         cut,
         moment: MOMENT.iter().any(|name| called(name)),
-        shares: !group::shared_of(&module, plugin).is_empty(),
+        shares,
+        floats: found.floats,
     })
+}
+
+/// What of a plugin the host answers itself (same.rs), so that every device
+/// draws it alike.
+#[derive(Clone, Copy)]
+struct Answers {
+    floats: bool,
+    switches: bool,
+}
+
+impl Answers {
+    /// `plugin`'s text with the host's after it: the answers to its floats
+    /// too where it holds one.
+    fn after(self, plugin: &str) -> String {
+        let library = if self.floats { same::LIBRARY } else { "" };
+        format!("{plugin}\n{PRELUDE}{library}")
+    }
+
+    /// The host's edit of a plugin's text, read again.
+    fn reread(self, edited: String) -> Result<(String, naga::Module, ModuleInfo), Refusal> {
+        let text = self.after(&edited);
+        let (module, info) = read(&text, &text).map_err(broke)?;
+        Ok((text, module, info))
+    }
+
+    /// The `source` the device is given and the `module` the CPU runs, both
+    /// answered: as they are where the host answers nothing of them.
+    fn given(
+        self,
+        source: String,
+        module: naga::Module,
+        info: ModuleInfo,
+    ) -> Result<(String, naga::Module, ModuleInfo), Refusal> {
+        if !self.floats && !self.switches {
+            return Ok((source, module, info));
+        }
+        let made = |made: naga::Module| {
+            let info = validated(&made, Capabilities::empty());
+            let info = info.map_err(|error| broke(Refusal::nowhere(error.as_inner().to_string())))?;
+            Ok::<_, Refusal>((made, info))
+        };
+        let (drawn, drawn_info) = read(&source, &source).map_err(broke)?;
+        let (drawn, drawn_info) = made(same::drawn_alone(&same::alike(&drawn, &drawn_info, self.floats)))?;
+        let source = same::written(&drawn, &drawn_info).map_err(|error| broke(Refusal::nowhere(error.to_string())))?;
+        let (module, info) = made(same::alike(&module, &info, self.floats))?;
+        Ok((source, module, info))
+    }
+}
+
+/// Why a plugin the check let through was not opened after all.
+fn broke(refusal: Refusal) -> Refusal {
+    Refusal::nowhere(format!("the host's counting broke the plugin: {refusal}"))
 }
 
 /// Whether a function of the plugin's calls one whose name `is` says yes
@@ -325,7 +396,7 @@ fn read(whole: &str, plugin: &str) -> Result<(naga::Module, ModuleInfo), Refusal
         },
         _ => Refusal::nowhere(error.emit_to_string(whole)),
     })?;
-    let info = Validator::new(ValidationFlags::all(), Capabilities::empty()).validate(&module).map_err(|error| {
+    let info = validated(&module, Capabilities::SHADER_FLOAT16_IN_FLOAT32).map_err(|error| {
         let why = error.as_inner().to_string();
         match error.spans().next() {
             Some((span, _)) => Refusal::at(plugin, *span, why),
@@ -333,4 +404,15 @@ fn read(whole: &str, plugin: &str) -> Result<(naga::Module, ModuleInfo), Refusal
         }
     })?;
     Ok((module, info))
+}
+
+/// `module`'s info, or why it is not valid — by the rules of a device that
+/// gives `past` WebGPU's own: nothing where a device is given it, and in
+/// what a plugin writes the builtins of half floats, which naga counts to
+/// that and the host answers in integers (same.wgsl).
+fn validated(
+    module: &naga::Module,
+    past: Capabilities,
+) -> Result<ModuleInfo, naga::WithSpan<naga::valid::ValidationError>> {
+    Validator::new(ValidationFlags::all(), past).validate(module)
 }

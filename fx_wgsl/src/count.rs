@@ -10,7 +10,10 @@
 //! A turn's cost is the loop's size in IR, read from the plugin's own
 //! module: one for every statement and every expression its body and
 //! continuing emit, and for every call the straight size of what it calls
-//! (a callee's loops pay for themselves), never less than one. The source
+//! (a callee's loops pay for themselves), never less than one. A float's
+//! builtin or quotient that the host answers itself is such a call
+//! (same.rs): it costs what the function that answers it is. A `switch`
+//! costs one for each word it may choose by (same/ways.rs). The source
 //! fixes it, so a plugin is cut at the same turn on every device and on the
 //! CPU, which runs this same counted text (run.rs).
 //!
@@ -45,6 +48,7 @@ use naga::{
     Statement,
 };
 
+use crate::answer::{Code, Past};
 use crate::{Loop, RENDER, scan, walk::Comes};
 
 /// The plugin's source with its charges — where `charged`; none in a
@@ -53,7 +57,7 @@ use crate::{Loop, RENDER, scan, walk::Comes};
 /// the products it shifts down kept whole, and `anicel_host_enter` first in
 /// its render; and its loops, in the order they are written.
 pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: bool) -> (String, Vec<Loop>) {
-    let mut sizes = Sizes::of(module);
+    let mut sizes = Sizes::of(module, info);
     let waiting = Comes::to(module, crate::group::waits);
     let words = scan::words(plugin);
     let mut spends = Vec::new();
@@ -61,7 +65,8 @@ pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: b
     let mut edits = Vec::new();
     for (handle, function) in module.functions.iter() {
         if crate::check::is_plugins(module.functions.get_span(handle), plugin) {
-            sizes.charge(&function.body, plugin, &waiting, &mut spends);
+            let code = Code { module, function, info: &info[handle] };
+            sizes.charge(code, &function.body, plugin, &waiting, &mut spends);
             byte_words(function, &mut inserts);
             masked_shifts(function, &words, &mut edits);
             whole_products(module, function, &info[handle], &mut edits);
@@ -69,7 +74,8 @@ pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: b
     }
     let at = module.entry_points.iter().position(|entry| entry.name == RENDER).expect("the check found it");
     let render = &module.entry_points[at];
-    sizes.charge(&render.function.body, plugin, &waiting, &mut spends);
+    let code = Code { module, function: &render.function, info: info.get_entry_point(at) };
+    sizes.charge(code, &render.function.body, plugin, &waiting, &mut spends);
     byte_words(&render.function, &mut inserts);
     masked_shifts(&render.function, &words, &mut edits);
     whole_products(module, &render.function, info.get_entry_point(at), &mut edits);
@@ -97,8 +103,10 @@ pub(crate) fn count(module: &Module, info: &ModuleInfo, plugin: &str, charged: b
 
 /// What an invocation of `render` runs once, whatever its share: its
 /// straight size, a loop in it one — its turns pay for themselves.
-pub(crate) fn straight(module: &Module, render: &Function) -> u64 {
-    Sizes::of(module).size(&render.body)
+pub(crate) fn straight(module: &Module, info: &ModuleInfo) -> u64 {
+    let at = module.entry_points.iter().position(|entry| entry.name == RENDER).expect("the check found it");
+    let render = &module.entry_points[at].function;
+    Sizes::of(module, info).size(Code { module, function: render, info: info.get_entry_point(at) }, &render.body)
 }
 
 /// Whether `render` comes to a loop, one of its own or of what it calls.
@@ -194,11 +202,13 @@ fn whole_products(
         let Expression::Binary { op: BinaryOperator::ShiftRight, left, .. } = *expression else { continue };
         let product = under_casts(function, left);
         let Some(end) = function.expressions.get_span(product).to_range().map(|written| written.end) else { continue };
+        let zero = match info[product].ty.inner_with(&module.types).scalar_kind() {
+            Some(ScalarKind::Sint) => " + i32(anicel_host_frame.spare)",
+            Some(ScalarKind::Uint) => " + anicel_host_frame.spare",
+            // A float's product is made an integer before it is shifted.
+            _ => continue,
+        };
         if by_a_number(function, product) && kept.insert(product) {
-            let zero = match info[product].ty.inner_with(&module.types).scalar_kind() {
-                Some(ScalarKind::Sint) => " + i32(anicel_host_frame.spare)",
-                _ => " + anicel_host_frame.spare",
-            };
             edits.push((end, (0, 0), zero.to_string()));
         }
     }
@@ -291,39 +301,47 @@ fn invocation_name(render: &Function) -> &str {
 /// once it is known, and each loop's turn where its charge goes.
 struct Sizes<'m> {
     module: &'m Module,
+    info: &'m ModuleInfo,
     straight: HashMap<Handle<Function>, u64>,
     turns: Vec<(usize, u64)>,
 }
 
 impl<'m> Sizes<'m> {
-    fn of(module: &'m Module) -> Self {
-        Sizes { module, straight: HashMap::new(), turns: Vec::new() }
+    fn of(module: &'m Module, info: &'m ModuleInfo) -> Self {
+        Sizes { module, info, straight: HashMap::new(), turns: Vec::new() }
     }
 
-    /// Records a charge at the top of every loop in `block`, nested ones
-    /// included: the group's together where the loop comes to a barrier.
-    fn charge(&mut self, block: &Block, plugin: &str, waiting: &Comes, charges: &mut Vec<(usize, String)>) {
+    /// Records a charge at the top of every loop in `block` of `code`, nested
+    /// ones included: the group's together where the loop comes to a barrier.
+    fn charge(
+        &mut self,
+        code: Code<'m>,
+        block: &Block,
+        plugin: &str,
+        waiting: &Comes,
+        charges: &mut Vec<(usize, String)>,
+    ) {
         for (statement, span) in block.span_iter() {
             match statement {
                 Statement::Loop { body, continuing, break_if } => {
-                    let turn = (self.size(body) + self.size(continuing) + u64::from(break_if.is_some())).max(1);
+                    let turn = (self.size(code, body) + self.size(code, continuing) + u64::from(break_if.is_some())).max(1);
                     let start = span.to_range().expect("a loop the parser read has a place").start;
                     let open = scan::body_open(plugin, start).expect("a loop has a body");
                     let together = waiting.in_block(body) || waiting.in_block(continuing);
                     let spend = if together { "anicel_host_spend_together" } else { "anicel_host_spend" };
                     charges.push((open, format!(" if {spend}({turn}u) {{ break; }}")));
                     self.turns.push((open, turn));
-                    self.charge(body, plugin, waiting, charges);
-                    self.charge(continuing, plugin, waiting, charges);
+                    self.charge(code, body, plugin, waiting, charges);
+                    self.charge(code, continuing, plugin, waiting, charges);
                 }
-                Statement::Block(inner) => self.charge(inner, plugin, waiting, charges),
+                Statement::Block(inner) => self.charge(code, inner, plugin, waiting, charges),
                 Statement::If { accept, reject, .. } => {
-                    self.charge(accept, plugin, waiting, charges);
-                    self.charge(reject, plugin, waiting, charges);
+                    self.charge(code, accept, plugin, waiting, charges);
+                    self.charge(code, reject, plugin, waiting, charges);
                 }
                 Statement::Switch { cases, .. } => {
                     for case in cases {
-                        self.charge(&case.body, plugin, waiting, charges);
+                        self.charge(code, &case.body, plugin, waiting, charges);
                     }
                 }
                 _ => {}
@@ -331,17 +349,23 @@ impl<'m> Sizes<'m> {
         }
     }
 
-    /// The straight size of `block`: its statements and emitted
+    /// The straight size of `block` of `code`: its statements and emitted
     /// expressions, what its calls call, and a nested loop as one — held
     /// at the most a size can be, which helpers that each call the next
     /// twice pass in sixty-four steps.
-    fn size(&mut self, block: &Block) -> u64 {
+    fn size(&mut self, code: Code<'m>, block: &Block) -> u64 {
         summed(block.iter().map(|statement| {
             let held = match statement {
-                Statement::Emit(range) => range.clone().count() as u64,
-                Statement::Block(inner) => self.size(inner),
-                Statement::If { accept, reject, .. } => self.size(accept).saturating_add(self.size(reject)),
-                Statement::Switch { cases, .. } => summed(cases.iter().map(|case| self.size(&case.body))),
+                Statement::Emit(range) => {
+                    summed(range.clone().map(|handle| self.answered(code, handle).saturating_add(1)))
+                }
+                Statement::Block(inner) => self.size(code, inner),
+                Statement::If { accept, reject, .. } => {
+                    self.size(code, accept).saturating_add(self.size(code, reject))
+                }
+                Statement::Switch { cases, .. } => {
+                    summed(cases.iter().map(|case| self.size(code, &case.body).saturating_add(1)))
+                }
                 Statement::Call { function, .. } => self.called(*function),
                 _ => 0,
             };
@@ -353,10 +377,25 @@ impl<'m> Sizes<'m> {
         if let Some(&known) = self.straight.get(&function) {
             return known;
         }
-        let module = self.module;
-        let size = self.size(&module.functions[function].body);
+        let (module, info) = (self.module, &self.info[function]);
+        let code = Code { module, function: &module.functions[function], info };
+        let size = self.size(code, &code.function.body);
         self.straight.insert(function, size);
         size
+    }
+
+    /// What the host's answer to `handle` of `code` costs past the one
+    /// operation it is written as: the function that gives it as often as it
+    /// is called, or a matrix's sums.
+    fn answered(&mut self, code: Code<'m>, handle: Handle<Expression>) -> u64 {
+        match code.past_what_is_written(handle) {
+            Past::Operations(more) => more.into(),
+            Past::Calls(name, times) => {
+                let named = |(_, function): &(Handle<Function>, &Function)| function.name.as_deref() == Some(&*name);
+                let (function, _) = self.module.functions.iter().find(named).expect("the library has it");
+                self.called(function).saturating_mul(times.into())
+            }
+        }
     }
 }
 
