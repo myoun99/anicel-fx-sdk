@@ -155,19 +155,33 @@ over zero is the largest, zero over zero is zero, and so is the root of what
 is below it.
 
 It stands on one thing no graphics standard promises: that a device rounds a
-sum and a product to the nearest float. Every device we have met does. Anicel
-asks each one anyway, once a run, before it opens a plugin that holds floats,
-and opens none where the answer is another: it says so, and draws nothing
-wrong.
+sum and a product to the nearest float. So Anicel asks each device, once a
+run, before it opens a plugin that holds floats, and opens none where the
+answer is another: it says so, and draws nothing wrong.
 
 Integers are alike too. Anicel works out their quotients, their remainders and
 `countLeadingZeros` itself, and keeps a device's compiler from working a
 product out ahead: one maker's driver has some of those wrong.
 
-It has its price: a plugin that does little but floats takes four to seven
-times as long as it would with the device's own. Integers cost nothing more —
-where a loop runs many times a pixel, as in a blur, add up in integers and
-make the sum a float once.
+We ran the tests of all this, every operation held to the last bit, on:
+
+| Device | GPU | Through |
+| --- | --- | --- |
+| Surface Pro 11 | Intel Arc 140V | Direct3D 12 |
+| A Windows PC | NVIDIA GeForce RTX 4080 | Direct3D 12 |
+| Galaxy Tab | Qualcomm Adreno 740 | Vulkan |
+| A Mac | Apple A18 Pro | Metal |
+| iPad Pro | Apple M5 | Metal |
+
+Other makers' chips — AMD's Radeon, Arm's Mali, Samsung's Xclipse,
+Imagination's PowerVR — we have not seen yet. Where a picture comes out
+otherwise on yours, tell us: open an issue here with the plugin, the device
+and the two pictures.
+
+It has its price: a plugin that does little but floats takes two to seven
+times as long as it would with the device's own. A sum of integers costs
+nothing more, so where a loop runs many times a pixel, as in a blur, add up in
+integers and make the sum a float once.
 
 Four things may come out otherwise on another device all the same. None of
 them stops a plugin; `anicel-fx check` names every line that holds one.
